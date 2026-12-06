@@ -1,0 +1,14 @@
+# версии закреплены диапазоном: на новом компьютере не встанет несовместимая новая версия
+fastapi>=0.115,<0.170
+starlette>=0.40,<1.8
+uvicorn>=0.30,<0.60
+python-multipart>=0.0.9,<0.1
+anthropic>=0.40,<3
+httpx>=0.27,<0.30
+python-docx>=1.1,<1.3
+pypdf>=4.0,<7
+python-pptx>=1.0,<1.1
+pillow>=10,<14
+matplotlib>=3.8,<3.12
+pygments>=2.15,<3
+openpyxl>=3.1,<3.2

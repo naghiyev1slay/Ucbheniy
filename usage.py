@@ -1,0 +1,99 @@
+"""Учёт расхода API: цены моделей, статистика по дням и работам, месячный лимит."""
+import json
+import storage
+import threading
+import time
+from pathlib import Path
+
+# Цены в долларах за 1 млн токенов (по прайсу Anthropic на конец 2026 года, правятся в «Настройках»).
+DEFAULT_PRICES = {
+    "claude-sonnet-5-5": {"in": 2.0, "out": 10.0, "cache_read": 0.10, "cache_write": 2.50},
+    "claude-opus-5-5": {"in": 4.0, "out": 20.0, "cache_read": 0.40, "cache_write": 5.00},
+    # Haiku 5.5 дешевле, но при запросе длиннее 100 тыс. токенов все ставки умножаются на 5
+    "claude-haiku-5-5": {"in": 0.10, "out": 0.50, "cache_read": 0.01, "cache_write": 0.125, "long_x": 5, "long_from": 100000},
+}
+WEB_SEARCH_PRICE = 0.01  # $10 за 1000 поисковых запросов
+
+_lock = threading.Lock()
+
+
+class Usage:
+    def __init__(self, path: Path):
+        self.path = path
+        self.data = {"days": {}, "docs": {}, "log": []}
+        if path.exists():
+            try:
+                self.data.update(json.loads(path.read_text(encoding="utf-8")))
+            except Exception:  # noqa: BLE001
+                pass
+
+    def save(self):
+        storage.write_json(self.path, self.data)
+
+    @staticmethod
+    def cost(prices, model, inp, out, cr, cw, web=0):
+        p = prices.get(model) or DEFAULT_PRICES.get(model) or DEFAULT_PRICES["claude-sonnet-5-5"]
+        mult = 1
+        if p.get("long_from") and (inp + cr + cw) > p["long_from"]:
+            mult = p.get("long_x", 1)
+        c = (inp * p["in"] + out * p["out"] + cr * p["cache_read"] + cw * p["cache_write"]) / 1e6 * mult
+        return c + web * WEB_SEARCH_PRICE
+
+    @staticmethod
+    def units(reseller, model, inp, out, cr, cw):
+        """Токены посредника: всё считается как вход (кэша нет), умножается на коэффициент модели."""
+        r = reseller or {}
+        mult = 1.0
+        for key, m in (r.get("mult") or {}).items():
+            if key and key in model:
+                mult = float(m)
+                break
+        return (inp + cr + cw + out * float(r.get("out_factor") or 1)) * mult
+
+    def add(self, prices, model, inp, out, cr, cw, web=0, doc=None, reseller=None):
+        c = self.cost(prices, model, inp, out, cr, cw, web)
+        un = self.units(reseller, model, inp, out, cr, cw)
+        day = time.strftime("%Y-%m-%d")
+        with _lock:
+            d = self.data["days"].setdefault(day, {"cost": 0, "in": 0, "out": 0, "req": 0})
+            d["cost"] += c
+            d["units"] = d.get("units", 0) + un
+            d["in"] += inp + cr + cw
+            d["out"] += out
+            d["req"] += 1
+            if doc:
+                key = f"{doc[0]}:{doc[1]}"
+                e = self.data["docs"].setdefault(key, {"name": doc[2] if len(doc) > 2 else "", "cost": 0, "req": 0})
+                e["cost"] += c
+                e["units"] = e.get("units", 0) + un
+                e["req"] += 1
+                if len(doc) > 2 and doc[2]:
+                    e["name"] = doc[2]
+            self.data["log"] = (self.data["log"] + [{"t": int(time.time()), "m": model, "c": round(c, 5),
+                                                     "doc": f"{doc[0]}:{doc[1]}" if doc else ""}])[-300:]
+            self.save()
+        return c
+
+    def month(self, ym=None):
+        ym = ym or time.strftime("%Y-%m")
+        return sum(v["cost"] for k, v in self.data["days"].items() if k.startswith(ym))
+
+    def today(self):
+        return self.data["days"].get(time.strftime("%Y-%m-%d"), {}).get("cost", 0)
+
+    def total(self):
+        return sum(v["cost"] for v in self.data["days"].values())
+
+    def doc_cost(self, kind, did):
+        return self.data["docs"].get(f"{kind}:{did}", {}).get("cost", 0)
+
+    def units_total(self, since=""):
+        return sum(v.get("units", 0) for k, v in self.data["days"].items() if k >= since)
+
+    def summary(self):
+        days = sorted(self.data["days"].items())[-31:]
+        top = sorted(self.data["docs"].items(), key=lambda kv: -kv[1]["cost"])[:10]
+        return {"today": self.today(), "month": self.month(), "total": self.total(),
+                "units_today": self.data["days"].get(time.strftime("%Y-%m-%d"), {}).get("units", 0),
+                "days": [{"day": k, **v} for k, v in days],
+                "top": [{"key": k, **v} for k, v in top]}

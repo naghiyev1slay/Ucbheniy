@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Учебный писатель</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E📝%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<script>try { if (localStorage.getItem('theme') === 'dark') document.documentElement.dataset.theme = 'dark'; if (localStorage.getItem('glass') === '1') document.documentElement.dataset.glass = '1'; var z = parseFloat(localStorage.getItem('zoom') || '1'); if (z && z !== 1) { document.documentElement.style.zoom = z; document.documentElement.style.setProperty('--zoom', z); document.documentElement.dataset.zoom = z; } if (localStorage.getItem('compact') === '1') document.documentElement.dataset.compact = '1'; } catch (e) {}</script>
+<div class="lg-bg" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+<div class="app">
+  <aside class="side">
+    <div class="brand">
+      <div class="logo" id="logo"></div>
+      <div><b>Учебный писатель</b><small>на Claude API</small></div>
+      <button class="theme-toggle" id="theme-toggle" title="Тёмная или светлая тема"></button>
+    </div>
+    <a class="btn primary" href="#/new" id="nav-new"></a>
+    <nav class="nav" id="nav"></nav>
+    <div id="activity"></div>
+    <div class="side-foot" id="side-foot"></div>
+  </aside>
+  <main class="main" id="main"></main>
+</div>
+<div class="toasts" id="toasts"></div>
+<script src="js/00-core.js"></script>
+<script src="js/01-shell.js"></script>
+<script src="js/02-works.js"></script>
+<script src="js/03-project.js"></script>
+<script src="js/04-text-tools.js"></script>
+<script src="js/05-labs.js"></script>
+<script src="js/06-settings.js"></script>
+<script src="js/07-slides.js"></script>
+<script src="js/08-batches.js"></script>
+<script src="js/09-docs-tools.js"></script>
+<script src="js/10-remarks-defense.js"></script>
+<script src="js/11-diff-models.js"></script>
+<script src="js/12-queue.js"></script>
+<script src="js/13-code-run.js"></script>
+<script src="js/14-figures-checklist.js"></script>
+<script src="js/15-misc.js"></script>
+<script src="js/16-status-help.js"></script>
+<script src="js/17-plagiat-versions-sources.js"></script>
+<script src="js/18-hub.js"></script>
+<script src="js/19-persona.js"></script>
+<script src="js/99-start.js"></script>
+</body>
+</html>

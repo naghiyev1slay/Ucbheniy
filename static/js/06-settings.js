@@ -1,0 +1,350 @@
+'use strict';
+// Учебный писатель: 06-settings. Все файлы делят одно глобальное пространство, порядок задан в index.html
+// ---------- настройки ----------
+function parseParams(t) {
+  if (/ПАРАМЕТРЫ НЕ НАЙДЕНЫ/i.test(t)) return null;
+  const m = t.match(/===\s*ПАРАМЕТРЫ\s*===([\s\S]*?)(?:===\s*ИСТОЧНИКИ|$)/);
+  if (!m || !/источник:\s*\S+/i.test(m[1])) return null;  // без ссылки на документ вуза параметры не применяем
+  const b = m[1], f = {}, g = re => { const x = b.match(re); return x ? x[1].trim().replace(',', '.') : null; };
+  const font = g(/шрифт:\s*([^\n(]+)/i); if (font) f.font = font.replace(/[«»"]/g, '').trim();
+  const size = g(/кегль:\s*([\d.,]+)/i); if (size) f.size = size;
+  const sp = g(/интервал:\s*([\d.,]+)/i); if (sp) f.spacing = sp;
+  let ind = g(/отступ:\s*([\d.,]+)/i); if (ind) { if (+ind > 5) ind = String(+ind / 10); f.indent = ind; }
+  const pol = b.match(/поля:\s*([\d.,]+)[\s,;]+([\d.,]+)[\s,;]+([\d.,]+)[\s,;]+([\d.,]+)/i);
+  if (pol) [f.left, f.right, f.top, f.bottom] = pol.slice(1).map(x => { const v = +x.replace(',', '.'); return String(v < 6 ? v * 10 : v); });
+  return f;
+}
+async function renderSettings() {
+  S.P = null;
+  await refreshFoot();
+  const s = S.settings, u = s.usage, pr = s.profile, F = s.format;
+  const opts = sel => s.models.map(m => `<option value="${m.id}" ${m.id === sel ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
+  main().innerHTML = `<div class="page" style="max-width:980px"><datalist id="model-ids">${s.models.map(m => `<option value="${m.id}">${esc(m.label)}</option>`).join('')}
+    ${(s.gateway_models || []).map(x => `<option value="${x}">шлюз: ${x}</option>`).join('')}</datalist>
+    <h1>Настройки</h1><p class="sub">Всё хранится только на этом компьютере, в папке программы.</p>
+    <div class="card">
+      <div class="card-h"><div><h2>${ic('key')} API-ключ Anthropic</h2><p>Ключ вида sk-ant-... из console.anthropic.com. Расход оплачивается с баланса твоего аккаунта.</p></div>
+        ${s.has_key ? `<span class="badge ok">${ic('check', 13)}подключён ${esc(s.key_hint)}</span>` : '<span class="badge warn">не указан</span>'}</div>
+      <div class="row"><input class="in" type="password" id="key" placeholder="${s.has_key ? 'Вставь новый ключ, чтобы заменить' : 'sk-ant-...'}" autocomplete="off">
+        <button class="btn ghost" id="key-eye" title="Показать">${ic('eye')}</button><button class="btn primary" id="key-save">Сохранить</button></div>
+      ${s.env_key_hint ? `<div class="note" style="margin-top:10px">На компьютере есть ключ в переменной окружения ANTHROPIC_API_KEY (${esc(s.env_key_hint)}). Сам он не используется: возможно, он чужой или рабочий. <button class="btn sm" id="key-env">Использовать его</button></div>` : ''}
+      <div class="row" style="margin-top:12px"><button class="btn" id="key-test">${ic('check')}Проверить связь</button>
+        ${s.has_key ? `<button class="btn ghost danger" id="key-rm">Удалить ключ</button>` : ''}<span id="key-msg" class="small"></span></div>
+    </div>
+    ${s.onedrive ? `<div class="note" style="margin-bottom:16px;background:var(--warn-soft,#fff4e0)">Приложение лежит в папке OneDrive (${esc(s.app_dir)}). OneDrive иногда блокирует файлы во время синхронизации, а файл настроек с ключом уедет в облако. Лучше перенести папку приложения, например в C:\\UchebnyPisatel.</div>` : ''}
+    <div class="card">
+      <div class="card-h"><div><h2>${ic('user')} Профиль студента</h2><p>Подставляется в титульные листы и помогает Claude искать требования и методички твоего вуза.</p></div><span class="saved" id="prof-saved"></span></div>
+      <div class="grid g2" id="prof">
+        <label class="f" style="grid-column:1/-1"><span>Министерство <em>первая строка шапки, если её требуют</em></span><input class="in" data-p="ministry" value="${esc(pr.ministry || '')}" placeholder="Например: Министерство науки и высшего образования Российской Федерации"></label>
+        <label class="f" style="grid-column:1/-1"><span>Вуз <em>полное название, можно в несколько строк, как на титульнике</em></span>
+          <textarea class="ta" rows="2" style="min-height:64px" data-p="university" placeholder="Например: ФГБОУ ВО «Кубанский государственный технологический университет» (КубГТУ)">${esc(pr.university)}</textarea></label>
+        <label class="f"><span>Факультет или институт</span><input class="in" data-p="faculty" value="${esc(pr.faculty)}" placeholder="Например: Институт компьютерных систем"></label>
+        <label class="f"><span>Направление или специальность</span><input class="in" data-p="specialty" value="${esc(pr.specialty)}" placeholder="Например: 09.03.04 Программная инженерия"></label>
+        <label class="f"><span>Кафедра</span><input class="in" data-p="department" value="${esc(pr.department)}" placeholder="Например: информационных систем и программирования"></label>
+        <label class="f"><span>Курс</span><input class="in" data-p="course" value="${esc(pr.course || '')}" placeholder="Например: 2"></label>
+        <label class="f"><span>ФИО на титульнике</span><input class="in" data-p="student" value="${esc(pr.student)}" placeholder="Например: Иванов И.И."></label>
+        <label class="f"><span>Группа</span><input class="in" data-p="group" value="${esc(pr.group)}" placeholder="Например: 25-КБ-ПР1"></label>
+        <label class="f"><span>Как подписать</span><select class="in" data-p="gender"><option value="" ${pr.gender !== 'f' ? 'selected' : ''}>Выполнил: студент</option><option value="f" ${pr.gender === 'f' ? 'selected' : ''}>Выполнила: студентка</option></select></label>
+        <label class="f"><span>Руководитель по умолчанию <em>подставится в новые работы</em></span><input class="in" data-p="supervisor" value="${esc(pr.supervisor || '')}" placeholder="Например: доцент Петров П.П."></label>
+        <label class="f"><span>Город</span><input class="in" data-p="city" value="${esc(pr.city)}" placeholder="Например: Краснодар"></label>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><div><h2>${ic('globe')} Требования вуза к оформлению</h2><p>Claude найдёт стандарт оформления твоего вуза в интернете. Параметры ниже сами подставятся в Word, а требования будут учитываться при написании.</p></div></div>
+      <label class="f"><span>Ссылка на страницу кафедры или PDF с требованиями <em>необязательно: Claude прочитает её целиком</em></span><input class="in" id="req-url" placeholder="Например: https://kubstu.ru/... /metod.pdf"></label>
+      <div class="row"><button class="btn primary" id="req-go">${ic('globe')}Найти требования моего вуза</button>
+        <span class="small muted">Использует веб-поиск Claude: несколько поисковых запросов, это дороже обычного запроса.</span></div>
+      <label class="f" style="margin-top:14px"><span>Найденные требования <em>можно править и дописывать вручную</em></span>
+        <textarea class="ta" id="req" style="min-height:200px" placeholder="Здесь появятся требования. Можно вставить их и вручную, например из методички кафедры.">${esc(s.requirements)}</textarea></label>
+      <h3 style="margin-top:18px">Параметры оформления Word</h3>
+      <div class="grid" style="grid-template-columns:2fr repeat(3,1fr);gap:12px" id="fmt">
+        <label class="f"><span>Шрифт</span><input class="in" data-f="font" value="${esc(F.font)}"></label>
+        <label class="f"><span>Кегль</span><input class="in" data-f="size" value="${esc(F.size)}"></label>
+        <label class="f"><span>Интервал</span><input class="in" data-f="spacing" value="${esc(F.spacing)}"></label>
+        <label class="f"><span>Отступ, см</span><input class="in" data-f="indent" value="${esc(F.indent)}"></label>
+      </div>
+      <div class="grid g4" style="gap:12px;margin-top:12px">
+        ${[['left', 'Поле слева, мм'], ['right', 'Справа, мм'], ['top', 'Сверху, мм'], ['bottom', 'Снизу, мм']].map(([k, l]) => `<label class="f"><span>${l}</span><input class="in" data-f="${k}" value="${esc(F[k])}"></label>`).join('')}
+      </div>
+      <label class="f" style="margin-top:12px;max-width:340px"><span>Маркеры списков</span><select class="in" data-f="bullets">
+        ${[['dash', '– тире'], ['dot', '• точка'], ['letter', 'а) б) в) буквы'], ['num', '1) 2) 3) цифры']].map(([v, t]) => `<option value="${v}" ${(F.bullets || 'dash') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <div class="row" style="margin-top:14px"><button class="btn" id="fmt-reset">${ic('refresh', 15)}По ГОСТ 7.32</button>
+        <button class="btn" id="fmt-sample" data-btip="Требований вуза нет в открытом доступе? Загрузи работу, которую уже приняли на твоей кафедре: шрифт, кегль, интервал, отступ, поля и маркеры возьмутся из неё">${ic('upload', 15)}Взять из принятой работы</button>
+        <input type="file" id="fmt-sample-file" accept=".docx" hidden><span class="saved" id="fmt-saved"></span></div>
+      <div id="fmt-sample-res"></div>
+    </div>
+    ${lookCard()}
+    <div id="notify-card"></div>
+    ${filterCard(s)}
+    <div class="card"><div class="row"><div><h2>Мышечная память и мой стиль</h2><p class="small muted" style="margin:2px 0 0">Переехали в «Базу знаний»: там же сданные работы, эталоны и шаблоны.</p></div><span class="spacer"></span><a class="btn" href="#/knowledge">${ic('library')}Открыть</a></div></div>
+    <div class="card" id="models-card">
+      <div class="card-h"><div><h2>Модели</h2><p>Выбери из списка или впиши своё название модели. Список подсказок включает официальные модели Claude и названия со шлюза.</p></div></div>
+      <div class="grid g3">
+        ${[['m1', 'model', 'Основная (по умолчанию)'], ['m2', 'style_model', 'Стилизация и переписывание'], ['m3', 'search_model', 'Поиск в интернете']].map(([id, k, t]) => `
+        <label class="f"><span>${t}</span><div class="row" style="gap:6px"><input class="in mono" list="model-ids" id="${id}" data-mk="${k}" value="${esc(s[k])}"><button class="btn sm" data-mtest="${id}" title="Проверить">${ic('check', 14)}</button></div></label>`).join('')}</div>
+      <details style="margin-top:16px" ${Object.values(s.task_models || {}).some(Boolean) ? 'open' : ''}><summary style="cursor:pointer;font-weight:600">Модели по задачам <span class="small muted" style="font-weight:400">пусто = основная</span></summary>
+        <div class="grid g4" style="gap:12px;margin-top:12px">${TASK_MODELS.map(([k, t, hint]) => `<label class="f"><span>${t} <em>${hint}</em></span><div class="row" style="gap:6px"><input class="in mono" list="model-ids" data-tm="${k}" value="${esc((s.task_models || {})[k] || '')}" placeholder="как основная"><button class="btn sm" data-mtest-task="${k}" title="Проверить">${ic('check', 14)}</button></div></label>`).join('')}</div>
+        <div class="row wrap" style="margin-top:12px;gap:8px"><button class="btn sm primary" id="m-auto">${ic('sparkles', 14)}Подобрать автоматически</button><span class="small muted">или наборы:</span>${MODEL_PRESETS.map((p, i) => `<button class="btn sm" data-preset="${i}">${esc(p.name)}</button>`).join('')}</div>
+        <p class="small muted" style="margin:10px 0 0">«Подобрать автоматически» проверит, какие модели Claude реально отвечают на твоём ключе (несколько крошечных запросов), и расставит их: код самой сильной, текст и проверку средней, объяснения и тренажёр дешёвой. Если модель задачи вдруг недоступна, приложение само повторит запрос на основной.</p></details>
+      <div class="small" id="m-msg" style="margin-top:10px"></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><div><h2>Подключение</h2><p>Для официального API оставь как есть. Для ключа от посредника или шлюза впиши адрес из его инструкции.</p></div></div>
+      <label class="f" style="margin-bottom:14px"><span>Формат API</span>
+        <div class="seg" id="api-format"><label><input type="radio" name="apif" value="anthropic" ${s.api_format !== 'openai' ? 'checked' : ''}>Anthropic (Claude, Claude Code)</label>
+          <label><input type="radio" name="apif" value="openai" ${s.api_format === 'openai' ? 'checked' : ''}>OpenAI-совместимый шлюз</label></div></label>
+      <p class="small muted" style="margin:-6px 0 14px">Если шлюз даёт адрес для Claude Code (ANTHROPIC_BASE_URL), выбирай Anthropic: тогда работает и кэш, и поиск в интернете. Если только для OpenAI-клиентов (Cursor, Codex, OpenCode), выбирай второй вариант. В нём доступны и модели не от Anthropic.</p>
+      <div class="grid g2">
+        <label class="f"><span>Прокси</span><input class="in" id="proxy" value="${esc(s.proxy)}" placeholder="http://user:pass@host:port"></label>
+        <label class="f"><span>Base URL API</span><input class="in" id="base" value="${esc(s.base_url)}" placeholder="https://api.anthropic.com"></label></div>
+      <button class="btn" id="net-save" style="margin-top:14px">Сохранить</button>
+    </div>
+    <div id="persona-card"></div>
+    <div id="spend-card"></div>
+    <div class="card"><div class="row"><div><h2>Резервные копии и корзина</h2><p class="small muted" style="margin:2px 0 0">Теперь в «Архиве».</p></div><span class="spacer"></span><a class="btn" href="#/archive/backups">${ic('archive')}Открыть</a></div></div>
+    <div id="transfer-card"></div>
+    <div id="update-card"></div>
+    <div class="card"><h2>Python для запуска лаб</h2><p class="small muted" style="margin:2px 0 10px">Сейчас: ${esc(s.python_used || 'не найден')}. Обычно подходит системный Python, в нём есть numpy и другие библиотеки. Можно указать путь к своему python.exe.</p>
+      <div class="row"><input class="in mono" id="py-path" value="${esc(s.python_path || '')}" placeholder="Например: C:\\Python312\\python.exe (пусто = найти самому)"><button class="btn" id="py-save">Сохранить</button></div></div>
+    <div class="card"><h2>Проверка уникальности</h2><p class="small muted" style="margin:2px 0 10px">Ключ API text.ru (userkey) из личного кабинета text.ru. Проверка платная по тарифу text.ru, приложение отправляет текст только по кнопке «Проверить в text.ru».</p>
+      <div class="row"><input class="in mono" id="tr-key" type="password" placeholder="${s.has_textru ? 'ключ сохранён' : 'вставь ключ'}"><button class="btn" id="tr-save">Сохранить</button>${s.has_textru ? '<button class="btn ghost danger" id="tr-del">Удалить</button>' : ''}</div></div>
+    <div class="card"><h2>Код: C# и листинги</h2><p class="small muted" style="margin:2px 0 10px">.NET SDK для запуска C#: ${s.dotnet && s.dotnet.length ? 'найден, версия ' + esc(s.dotnet[0]) : 'не найден. Скачай .NET SDK 8 с dotnet.microsoft.com, чтобы запускать C# и снимать окна WinForms и WPF'}.</p>
+      <label class="switch"><input type="checkbox" id="code-vs" ${(s.code || {}).vs_project !== false ? 'checked' : ''}><i></i>Код на C# сохранять готовым проектом Visual Studio (.sln и .csproj)</label>
+      <label class="switch" style="margin-top:8px"><input type="checkbox" id="code-img" ${(s.code || {}).listing_images ? 'checked' : ''}><i></i>Листинги в Word картинками с подсветкой, как в Visual Studio</label></div>
+    <div class="card"><div class="row"><div><h2>Папка с готовыми работами</h2><p class="small muted" style="margin:2px 0 0">Сюда сохраняются Word-файлы и код лабораторных.</p></div><span class="spacer"></span>
+      <button class="btn" id="open-exports">${ic('folder')}Открыть</button></div></div></div>`;
+  const msg = (t, ok) => { $('#key-msg').innerHTML = `<span style="color:${ok ? 'var(--ok)' : 'var(--err)'}">${esc(t)}</span>`; };
+  $('#key-eye').onclick = () => { const k = $('#key'); k.type = k.type === 'password' ? 'text' : 'password'; };
+  $('#key-save').onclick = async () => {
+    const k = $('#key').value.trim(); if (!k) { toast('Вставь ключ', 'warn'); return; }
+    await api.put('/api/settings', { api_key: k }); toast('Ключ сохранён', 'ok'); renderSettings();
+  };
+  $('#key-test').onclick = async () => {
+    const b = $('#key-test'); b.disabled = true; b.innerHTML = '<span class="spin"></span>Проверяю...';
+    const r = await api.post('/api/settings/test'); msg(r.message, r.ok);
+    b.disabled = false; b.innerHTML = ic('check') + 'Проверить связь'; refreshFoot();
+  };
+  if ($('#key-env')) $('#key-env').onclick = async () => { await api.put('/api/settings', { use_env_key: true }); toast('Ключ из переменной окружения сохранён', 'ok'); renderSettings(); };
+  if ($('#key-rm')) $('#key-rm').onclick = async () => {
+    if (await confirmBox('Удалить ключ?', 'Ключ будет стёрт с этого компьютера.', 'Удалить', true)) { await api.put('/api/settings', { clear_key: true }); renderSettings(); }
+  };
+  const saveProf = debounce(async () => {
+    const p = Object.fromEntries($$('[data-p]').map(x => [x.dataset.p, x.value]));
+    await api.put('/api/settings', { profile: p }); $('#prof-saved').innerHTML = ic('check', 15) + 'Сохранено'; s.profile = p;
+  }, 600);
+  $('#prof').oninput = () => { $('#prof-saved').textContent = 'Сохраняю...'; saveProf(); };
+  $('#prof').onchange = () => { $('#prof-saved').textContent = 'Сохраняю...'; saveProf(); };
+  const saveFmt = debounce(async () => {
+    const f = Object.fromEntries($$('[data-f]').map(x => [x.dataset.f, x.value]));
+    await api.put('/api/settings', { format: f }); $('#fmt-saved').innerHTML = ic('check', 15) + 'Сохранено';
+  }, 600);
+  $('#fmt').parentElement.oninput = e => { if (e.target.dataset.f) { $('#fmt-saved').textContent = 'Сохраняю...'; saveFmt(); } };
+  $('#fmt').parentElement.onchange = e => { if (e.target.dataset.f) { $('#fmt-saved').textContent = 'Сохраняю...'; saveFmt(); } };
+  $('#fmt-sample').onclick = () => $('#fmt-sample-file').click();
+  $('#fmt-sample-file').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try {
+      const r = await api.upload('/api/format_from_sample', f);
+      const NAMES = { font: 'шрифт', size: 'кегль', spacing: 'интервал', indent: 'отступ, см', left: 'поле слева', right: 'справа', top: 'сверху', bottom: 'снизу', bullets: 'маркеры' };
+      const keys = Object.keys(r.format);
+      $('#fmt-sample-res').innerHTML = `<div class="note" style="display:block;margin-top:10px"><b>Из «${esc(f.name)}»:</b> ${keys.map(k => `${NAMES[k]} <b>${esc(r.format[k])}</b>`).join(', ') || 'ничего не нашлось'}
+        ${r.notes.map(n => `<div class="small muted">${esc(n)}</div>`).join('')}
+        ${keys.length ? '<div class="row" style="margin-top:8px"><button class="btn sm primary" id="fmt-apply">Применить</button></div>' : ''}</div>`;
+      const ap = $('#fmt-apply'); if (ap) ap.onclick = () => { keys.forEach(k => { const el = $(`[data-f="${k}"]`); if (el) el.value = r.format[k]; }); saveFmt(); $('#fmt-sample-res').innerHTML = ''; toast('Оформление взято из образца', 'ok', 2500); };
+    } catch (er) { toast(esc(er.message), 'err', 6000); }
+  };
+  $('#fmt-reset').onclick = () => {
+    const d = { font: 'Times New Roman', size: 14, spacing: 1.5, indent: 1.25, left: 30, right: 15, top: 20, bottom: 20, bullets: 'dash' };
+    $$('[data-f]').forEach(x => x.value = d[x.dataset.f]); saveFmt();
+  };
+  const saveReq = debounce(() => api.put('/api/settings', { requirements: $('#req').value }), 700);
+  $('#req').oninput = saveReq;
+  $('#req-go').onclick = async () => {
+    if (!(s.profile.university || '').trim() && !$('[data-p="university"]').value.trim()) { toast('Сначала укажи вуз в профиле', 'warn'); $('[data-p="university"]').focus(); return; }
+    await api.put('/api/settings', { profile: Object.fromEntries($$('[data-p]').map(x => [x.dataset.p, x.value])) });
+    const b = $('#req-go'), ta = $('#req');
+    if (ta.value.trim() && !(await confirmBox('Искать заново?', 'Текущие требования в поле будут заменены найденными.', 'Искать'))) return;
+    b.disabled = true; b.innerHTML = '<span class="spin"></span>Ищу на сайте вуза...';
+    try {
+      const txt = await streamPost('/api/stream/search', { kind: 'search_requirements', url: ($('#req-url') || {}).value || '' }, t => { ta.value = t; ta.scrollTop = ta.scrollHeight; });
+      const params = parseParams(txt);
+      const clean = txt.replace(/===\s*ПАРАМЕТРЫ\s*===[\s\S]*?(?====\s*ИСТОЧНИКИ|$)/, '').trim();
+      ta.value = clean;
+      await api.put('/api/settings', { requirements: clean, ...(params ? { format: params } : {}) });
+      if (params) { $$('[data-f]').forEach(x => { if (params[x.dataset.f] !== undefined) x.value = params[x.dataset.f]; }); toast('Требования найдены, параметры Word обновлены. Проверь их.', 'ok', 6000); }
+      else toast('Требования найдены, но параметры оформления не распознаны. Проверь их вручную.', 'warn', 6000);
+    } catch (e) { toast(esc(e.message), 'err', 9000); }
+    finally { b.disabled = false; b.innerHTML = ic('globe') + 'Найти требования моего вуза'; refreshFoot(); }
+  };
+  bindModels(s);
+  $('#net-save').onclick = async () => { await api.put('/api/settings', { proxy: $('#proxy').value, base_url: $('#base').value }); toast('Сохранено', 'ok'); };
+  $('#api-format').onchange = async e => { await api.put('/api/settings', { api_format: e.target.value }); toast(e.target.value === 'openai' ? 'Формат: OpenAI-совместимый шлюз' : 'Формат: Anthropic', 'ok', 2500); };
+  $('#open-exports').onclick = () => api.post('/api/open', {});
+  $('#tr-save').onclick = async () => { await api.put('/api/settings', { textru_key: $('#tr-key').value.trim() }); toast('Ключ text.ru сохранён', 'ok', 1500); renderSettings(); };
+  if ($('#tr-del')) $('#tr-del').onclick = async () => { await api.put('/api/settings', { textru_key: '' }); renderSettings(); };
+  $('#code-vs').onchange = e => api.put('/api/settings', { code: { vs_project: e.target.checked } });
+  $('#code-img').onchange = e => api.put('/api/settings', { code: { listing_images: e.target.checked } });
+  $('#py-save').onclick = async () => { await api.put('/api/settings', { python_path: $('#py-path').value.trim() }); toast('Сохранено', 'ok', 1500); renderSettings(); };
+  bindFilter(s);
+  renderSpend(s); renderBackups(s); renderStyle(s); renderUpdate(); renderMemory(); bindLook(); renderNotify(s); renderTransfer(); renderPersona(s);
+}
+
+// ---------- архивы ----------
+function zipState(kind) {
+  try { return Object.assign({ mode: 'all', doc: true, code: true, extras: true }, JSON.parse(localStorage.getItem('zip_' + kind) || '{}')); }
+  catch { return { mode: 'all', doc: true, code: true, extras: true }; }
+}
+function zipControls(kind, z) {
+  const isP = kind === 'project', isMany = kind === 'labs';
+  return `<div class="seg" style="margin-bottom:12px">
+      <label><input type="radio" name="zmode-${kind}" value="all" ${z.mode === 'all' ? 'checked' : ''}>Одним архивом</label>
+      <label><input type="radio" name="zmode-${kind}" value="separate" ${z.mode === 'separate' ? 'checked' : ''}>${isP ? 'Программа и документы отдельно' : 'Код и отчёты отдельно'}</label></div>
+    <div class="grid" style="gap:10px">
+      <label class="switch"><input type="checkbox" data-z="doc" ${z.doc ? 'checked' : ''}><i></i>${isP ? 'Работа в Word' : isMany ? 'Отчёты в Word' : 'Отчёт в Word'}</label>
+      ${isP ? `<label class="switch"><input type="checkbox" data-z="extras" ${z.extras ? 'checked' : ''}><i></i>Материалы к защите</label>
+      <label class="switch"><input type="checkbox" data-z="slides" ${z.slides !== false ? 'checked' : ''}><i></i>Презентация (.pptx)</label>` :
+      `<label class="switch"><input type="checkbox" data-z="explain" ${z.explain !== false ? 'checked' : ''}><i></i>Объяснение для Obsidian (.md)</label>`}
+      <label class="switch"><input type="checkbox" data-z="code" ${z.code ? 'checked' : ''}><i></i>${isP ? 'Программа (исходный код)' : 'Код'}</label></div>`;
+}
+function zipCard(kind) {
+  const z = zipState(kind), isP = kind === 'project';
+  return `<div class="card" id="zipcard-${kind}">
+    <div class="card-h" style="margin-bottom:12px"><div><h2>${ic('zip')} Скачать архивом</h2><p>${isP ? 'Работа, материалы к защите и программа' : 'Отчёт и код'} в zip, можно сразу отправить.</p></div></div>
+    ${zipControls(kind, z)}
+    <button class="btn primary" id="zip-go-${kind}" style="width:100%;margin-top:16px">${ic('zip')}Собрать архив</button>
+    <div id="zip-res-${kind}"></div></div>`;
+}
+function readZip(root, kind) {
+  const z = { mode: ($(`input[name="zmode-${kind}"]:checked`, root) || {}).value || 'all' };
+  $$('[data-z]', root).forEach(x => z[x.dataset.z] = x.checked);
+  localStorage.setItem('zip_' + kind, JSON.stringify(z));
+  return z;
+}
+function zipRes(list) {
+  return list.map(a => `<div class="zip-item"><div class="ico">${ic('zip', 20)}</div>
+    <div style="flex:1;min-width:0"><b style="word-break:break-all">${esc(a.filename)}</b><div class="small muted">${a.count} ${plural(a.count, 'файл', 'файла', 'файлов')} внутри</div></div>
+    <button class="btn sm" data-openfolder="${esc(a.path)}" title="Показать в папке">${ic('folder', 15)}</button>
+    <a class="btn sm" href="/api/download?name=${encodeURIComponent(a.filename)}" download title="Скачать копию">${ic('download', 15)}</a></div>`).join('');
+}
+function bindZip(kind) {
+  const card = $('#zipcard-' + kind); if (!card) return;
+  card.addEventListener('change', () => readZip(card, kind));
+  card.addEventListener('click', openHandler);
+  $('#zip-go-' + kind).onclick = async () => {
+    const z = readZip(card, kind), b = $('#zip-go-' + kind);
+    if (!z.doc && !z.code && !z.extras && !z.slides && !z.explain) { toast('Отметь, что положить в архив', 'warn'); return; }
+    b.disabled = true; b.innerHTML = '<span class="spin"></span>Собираю...';
+    try {
+      if (kind === 'project') await saveNow(); else await labSaveNow();
+      const url = kind === 'project' ? `/api/projects/${S.P.id}/export_zip` : `/api/labs/${S.L.id}/export_zip`;
+      const r = await api.post(url, z);
+      $('#zip-res-' + kind).innerHTML = zipRes(r.archives);
+      toast(r.archives.length > 1 ? `Готово: ${r.archives.length} архива` : 'Архив готов', 'ok', 2500);
+    } catch (e) { toast(esc(e.message), 'err', 6000); }
+    finally { b.disabled = false; b.innerHTML = ic('zip') + 'Собрать архив'; }
+  };
+}
+function labsZipModal(list) {
+  const z = zipState('labs');
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal" style="width:min(620px,94vw);max-height:calc(var(--vh)*90);overflow:auto">
+    <div class="row"><h2>Архив из нескольких лабораторных</h2><span class="spacer"></span><button class="btn ghost sm" data-close>${ic('x', 16)}</button></div>
+    <p>Отметь лабораторные. Каждая ляжет в свою папку.</p>
+    <div class="row" style="margin-bottom:8px"><button class="btn sm ghost" data-all="1">Выбрать все</button><button class="btn sm ghost" data-all="0">Снять все</button></div>
+    <div class="grid" style="gap:8px;margin-bottom:16px">${list.map(l => `<label class="pick"><input type="checkbox" value="${l.id}" checked>
+      <span style="flex:1"><b>${esc(l.name)}</b><span class="small muted">${l.discipline ? ' · ' + esc(l.discipline) : ''}</span></span>
+      <span class="small muted">${l.files ? `${l.files} ${plural(l.files, 'файл', 'файла', 'файлов')}` : 'без кода'}${l.report ? ', отчёт' : ''}</span></label>`).join('')}</div>
+    ${zipControls('labs', z)}
+    <button class="btn primary" id="lz-go" style="width:100%;margin-top:16px">${ic('zip')}Собрать архив</button>
+    <div id="lz-res"></div></div>`;
+  document.body.appendChild(bg);
+  bg.addEventListener('click', async e => {
+    if (e.target === bg || e.target.closest('[data-close]')) { bg.remove(); return; }
+    const all = e.target.closest('[data-all]');
+    if (all) { $$('.pick input', bg).forEach(x => x.checked = all.dataset.all === '1'); return; }
+    if (e.target.closest('[data-openfolder]')) { openHandler(e); return; }
+    if (e.target.closest('#lz-go')) {
+      const ids = $$('.pick input:checked', bg).map(x => x.value);
+      if (!ids.length) { toast('Отметь хотя бы одну лабораторную', 'warn'); return; }
+      const zz = readZip(bg, 'labs'), b = $('#lz-go', bg);
+      b.disabled = true; b.innerHTML = '<span class="spin"></span>Собираю...';
+      try { const r = await api.post('/api/labs_zip', { ids, ...zz }); $('#lz-res', bg).innerHTML = zipRes(r.archives); }
+      catch (er) { toast(esc(er.message), 'err', 6000); }
+      finally { b.disabled = false; b.innerHTML = ic('zip') + 'Собрать архив'; }
+    }
+  });
+}
+
+
+// ---------- стиль: стоп-слова и замены ----------
+const FILTER_TOGGLES = [
+  ['auto_apply', 'Применять автоматически после каждой генерации'], ['fix_dashes', 'Заменять длинные и средние тире'],
+  ['quotes', 'Кавычки «ёлочки» вместо "лапок"'], ['yo', 'Писать «е» вместо «ё»'], ['emoji', 'Убирать эмодзи'],
+  ['markdown', 'Убирать **жирный** и # заголовки Markdown'],
+];
+function filterCard(s) {
+  const f = s.filter;
+  return `<div class="card" id="filter-card">
+    <div class="card-h"><div><h2>${ic('wand')} Стиль: стоп-слова и замены</h2><p>Слова и обороты, которые выдают шаблонный текст. Список уходит во все промпты, а замены применяются к готовому тексту.</p></div><span class="saved" id="flt-saved"></span></div>
+    <div class="grid g2">
+      <label class="f"><span>Запрещённые слова и обороты <em>по одному в строке</em></span>
+        <textarea class="ta mono" data-flt="banned" style="min-height:240px">${esc(f.banned)}</textarea></label>
+      <label class="f"><span>Замены <em>«что => на что», пустая правая часть удаляет оборот</em></span>
+        <textarea class="ta mono" data-flt="replacements" style="min-height:240px">${esc(f.replacements)}</textarea></label>
+    </div>
+    <label class="f" style="margin-top:14px"><span>Свои правила стиля <em>свободным текстом, добавляются в каждый запрос</em></span>
+      <textarea class="ta" data-flt="rules" rows="3" placeholder="Например: не начинай абзацы со слова «Также». Не используй слово «позволяет» чаще одного раза на страницу.">${esc(f.rules)}</textarea></label>
+    <div class="grid g3" style="gap:12px;margin-top:14px">${FILTER_TOGGLES.map(([k, t]) => `<label class="switch"><input type="checkbox" data-flt="${k}" ${f[k] ? 'checked' : ''}><i></i>${t}</label>`).join('')}</div>
+    <div class="row wrap" style="margin-top:16px"><button class="btn" id="flt-reset">${ic('refresh', 15)}Вернуть стандартные списки</button>
+      <span class="spacer"></span><span class="small muted">Проверить текст можно в «Проверка штампов»: там подсвечиваются и твои стоп-слова.</span></div>
+  </div>`;
+}
+function bindFilter(s) {
+  const card = $('#filter-card'); if (!card) return;
+  const read = () => { const f = {}; $$('[data-flt]', card).forEach(x => f[x.dataset.flt] = x.type === 'checkbox' ? x.checked : x.value); return f; };
+  const save = debounce(async () => { await api.put('/api/settings', { filter: read() }); $('#flt-saved').innerHTML = ic('check', 15) + 'Сохранено'; }, 700);
+  card.addEventListener('input', () => { $('#flt-saved').textContent = 'Сохраняю...'; save(); });
+  card.addEventListener('change', () => { $('#flt-saved').textContent = 'Сохраняю...'; save(); });
+  $('#flt-reset').onclick = async () => {
+    if (!(await confirmBox('Вернуть стандартные списки?', 'Твои стоп-слова и замены заменятся стандартными.', 'Вернуть'))) return;
+    const d = s.filter_default;
+    $('[data-flt="banned"]', card).value = d.banned; $('[data-flt="replacements"]', card).value = d.replacements; save();
+  };
+}
+
+// ---------- объяснение для Obsidian ----------
+function explainCard() {
+  const L = S.L;
+  return `<div class="card editor" id="explain-card" style="min-height:420px">
+    <div class="ed-h"><div style="flex:1"><h2>🧸 Объяснение для Obsidian</h2><div class="small muted">Очень простое объяснение работы с аналогиями, схемой и вопросами преподавателя. Сохраняется как .md.</div></div>
+      <div class="tools" id="ex-tools"></div></div>
+    <textarea class="ta body mono" id="ex" style="min-height:300px" placeholder="Нажми «Объяснить», чтобы получить шпаргалку.">${esc(L.explain || '')}</textarea>
+    <div class="row"><span class="badge" id="ex-stat">${fmt(words(L.explain || ''))} слов</span><span class="spacer"></span>
+      <button class="btn sm" id="ex-hist">${ic('history', 15)}История</button><button class="btn sm" id="ex-copy">${ic('copy', 15)}Копировать</button></div></div>`;
+}
+function bindExplain() {
+  const L = S.L, ex = $('#ex'); if (!ex) return;
+  const tools = () => {
+    $('#ex-tools').innerHTML = S.busy === 'explain' ? `<button class="btn stop" id="ex-stop">${ic('stop')}Остановить</button>`
+      : `<button class="btn primary" id="ex-go" ${S.busy ? 'disabled' : ''}>${ic('sparkles')}${(L.explain || '').trim() ? 'Объяснить заново' : 'Объяснить'}</button>`;
+    const go = $('#ex-go'), stp = $('#ex-stop');
+    if (stp) stp.onclick = () => S.abort && S.abort.abort();
+    if (go) go.onclick = async () => {
+      if (!L.files.length && !L.task.trim()) { toast('Сначала нужен код или хотя бы задание', 'warn'); return; }
+      await labSaveNow();
+      S.busy = 'explain'; S.abort = new AbortController(); tools();
+      const old = L.explain;
+      snap('lab', L.id, 'explain', old, 'до перезаписи');
+      try {
+        L.explain = (await streamPost('/api/stream/lab_explain', { lab_id: L.id }, t => { ex.value = t; ex.scrollTop = ex.scrollHeight; }, S.abort.signal)).trim();
+        await labSaveNow(); toast('Объяснение готово', 'ok', 2500);
+      } catch (e) { if (e.name !== 'AbortError') { toast(esc(e.message), 'err', 7000); L.explain = old; } else await labSaveNow(); }
+      finally { S.busy = null; S.abort = null; ex.value = L.explain || ''; $('#ex-stat').textContent = `${fmt(words(L.explain || ''))} слов`; tools(); refreshFoot(); }
+    };
+  };
+  tools();
+  ex.oninput = () => { L.explain = ex.value; labSave(); $('#ex-stat').textContent = `${fmt(words(ex.value))} слов`; };
+  $('#ex-copy').onclick = () => navigator.clipboard.writeText(ex.value).then(() => toast('Скопировано', 'ok', 1500));
+  $('#ex-hist').onclick = () => historyModal('lab', L.id, 'explain', 'Объяснение', L.explain, async v => { L.explain = v; ex.value = v; await labSaveNow(); });
+}

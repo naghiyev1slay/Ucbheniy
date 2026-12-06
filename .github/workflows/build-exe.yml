@@ -1,0 +1,77 @@
+# Сборка «Учебного писателя» в .exe на серверах GitHub (Windows).
+# Запуск: вкладка Actions → «Сборка .exe» → Run workflow. Готовый архив появится внизу страницы запуска (Artifacts).
+# Если отправить тег вида v2.0, архив ещё и прикрепится к релизу на странице Releases.
+name: Сборка .exe
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+# по умолчанию только чтение; право на запись есть лишь у шага релиза (job release)
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Библиотеки
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install "pywebview>=5,<7" pillow-heif pywin32 pyinstaller pyflakes pytest
+
+      - name: Проверка кода (pyflakes)
+        run: python tools/check.py
+
+      - name: Unit-тесты
+        env:
+          PYTHONUTF8: "1"
+        run: python -m pytest tests -q
+
+      - name: Проверка, что сервер импортируется
+        env:
+          PYTHONUTF8: "1"
+        run: python -c "import server, hub, codetools, office, quality; print('ok', open('VERSION').read().strip())"
+
+      - name: Сборка
+        env:
+          PYTHONUTF8: "1"
+        run: python -m PyInstaller --noconfirm --clean UchebnyPisatel.spec
+
+      - name: Архив
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION).Trim()
+          Compress-Archive -Path dist/UchebnyPisatel -DestinationPath "UchebnyPisatel-$v-windows.zip"
+          echo "ZIP=UchebnyPisatel-$v-windows.zip" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UchebnyPisatel-windows
+          path: ${{ env.ZIP }}
+          retention-days: 30
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: UchebnyPisatel-windows
+      - name: Релиз
+        uses: softprops/action-gh-release@v2
+        with:
+          files: UchebnyPisatel-*-windows.zip
+          generate_release_notes: true

@@ -1,0 +1,43 @@
+# Проверки на каждый push и pull request: pyflakes, импорт сервера и unit-тесты на всех поддерживаемых
+# версиях Python и системах. Прав на запись у этого workflow нет.
+name: Проверки
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12", "3.13"]
+        include:
+          - os: macos-latest
+            python: "3.12"
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Библиотеки
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyflakes pytest
+      - name: pyflakes
+        run: python tools/check.py
+      - name: Импорт сервера
+        run: python -c "import server, hub, codetools, office, quality, procguard; print('ok', open('VERSION').read().strip())"
+      - name: Unit-тесты
+        run: python -m pytest tests -q

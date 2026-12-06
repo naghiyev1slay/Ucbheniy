@@ -1,0 +1,23 @@
+# личные данные: ключ API, работы, расход, журнал
+data/
+Готовые работы/
+prompts.json
+*.bak
+
+# окружение и сборка
+.venv/
+venv/
+__pycache__/
+*.pyc
+build/
+dist/
+*.zip
+
+# системное
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+.update_staging/
+.update_rollback/

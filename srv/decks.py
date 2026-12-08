@@ -19,13 +19,91 @@ def stream_lab_explain(body: dict):
 # ---------- презентации ----------
 @app.get("/api/themes")
 def themes():
-    return [{"id": k, **v} for k, v in THEMES.items()]
+    import pptx_export
+    return [{"id": k, **v, "layout": pptx_export.LAYOUTS.get(k, "bar"),
+             "layout_name": pptx_export.LAYOUT_NAMES[pptx_export.LAYOUTS.get(k, "bar")]} for k, v in THEMES.items()]
+
+
+@app.get("/api/slide_layouts")
+def slide_layouts():
+    import pptx_export
+    return pptx_export.LAYOUT_NAMES
+
+
+@app.get("/api/slide_fonts")
+def slide_fonts():
+    import pptx_export
+    return pptx_export.FONTS
+
+
+SLIDES_CUSTOM = {"on": False, "accent": "", "bg": "", "title": "", "text": "", "dark_bg": "", "font": "", "font_title": "",
+                 "layout": "", "logo": "", "logo_all": False}
+PHOTO_DIR = DATA_DIR / "slide_photos"
+PHOTO_DIR.mkdir(parents=True, exist_ok=True)
+
+
+@app.post("/api/slide_photo")
+async def slide_photo(file: UploadFile = File(...)):
+    """Своё фото или логотип для слайдов. Любой формат, который открывает Pillow (HEIC тоже), хранится как PNG или JPEG."""
+    from PIL import Image
+    data = await read_limited(file, "image")
+    try:
+        try:
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+        except Exception:  # noqa: BLE001
+            pass
+        im = Image.open(io.BytesIO(data))
+        im.load()
+    except Exception:  # noqa: BLE001
+        raise HTTPException(400, "Это не картинка или формат не поддерживается")
+    import hashlib
+    h = hashlib.sha1(data).hexdigest()[:16]
+    if max(im.size) > 2400:
+        im.thumbnail((2400, 2400))
+    jpg = im.mode in ("RGB", "L") and (file.filename or "").lower().endswith((".jpg", ".jpeg", ".heic", ".heif", ".webp"))
+    name = f"{h}.{'jpg' if jpg else 'png'}"
+    out = PHOTO_DIR / name
+    if not out.exists():
+        if jpg:
+            im.convert("RGB").save(out, quality=90)
+        else:
+            im.save(out)
+    return {"file": name, "name": Path(file.filename or "фото").stem[:80]}
+
+
+@app.get("/api/slide_photo/{name}")
+def slide_photo_get(name: str):
+    if not re.fullmatch(r"[0-9a-f]{16}\.(png|jpg)", name) or not (PHOTO_DIR / name).exists():
+        raise HTTPException(404, "нет файла")
+    return FileResponse(PHOTO_DIR / name)
+
+
+def slides_extra_meta(o, meta):
+    """Своё оформление, фото и титульный слайд для сборки PowerPoint."""
+    files = {x.get("file") for x in o.get("slides_photos") or []} | {s.get("pic") for s in o.get("slides") or []}
+    c = o.get("slides_custom") or {}
+    if c.get("logo"):
+        files.add(c["logo"])
+    photos = {f: PHOTO_DIR / f for f in files if f and (PHOTO_DIR / f).exists()}
+    meta["photos"] = photos
+    meta["figs"] = {s["fig"]: FIG_DIR / s["fig"] for s in o.get("slides") or [] if s.get("fig") and (FIG_DIR / s["fig"]).exists()}
+    own = [(x.get("name") or "Фото", photos[x["file"]]) for x in o.get("slides_photos") or [] if x.get("file") in photos]
+    meta["images"] = own + list(meta.get("images") or [])
+    meta["no_title"] = o.get("slides_title") is False
+    if o.get("kind") != "deck" and o.get("slides_sources", True) and o.get("plan") is not None:
+        src, bad = project_sources(o)
+        meta["sources"] = {n: t for n, t in src.items() if n not in bad}
+    if c.get("on") and c.get("logo") in photos:
+        meta["logo"] = photos[c["logo"]]
+    return meta
 
 
 def new_deck():
     return {"id": uuid.uuid4().hex[:10], "kind": "deck", "created": time.time(), "updated": time.time(),
             "name": "", "topic": "", "purpose": "Доклад на семинаре", "count": 10, "wishes": "", "materials": [],
             "slides": [], "slides_theme": "modern", "slides_wishes": "", "slides_count": 10,
+            "slides_title": True, "slides_custom": dict(SLIDES_CUSTOM), "slides_photos": [],
             "title_page": title_from_profile()}
 
 
@@ -42,6 +120,7 @@ def load_deck(did):
     d = new_deck()
     saved = json.loads(f.read_text(encoding="utf-8"))
     d["title_page"].update(saved.pop("title_page", {}) or {})
+    d["slides_custom"].update(saved.pop("slides_custom", {}) or {})
     d.update(saved)
     return d
 
@@ -135,11 +214,27 @@ def stream_slides(body: dict):
     if not topic.strip():
         return JSONResponse({"error": "Укажи тему презентации"}, status_code=400)
     extra = f"Пожелания к презентации (обязательно учти): {wishes}" if wishes else ""
+    o = p if body.get("project_id") else d
+    if o.get("slides_title") is False:
+        extra += "\nТитульный слайд не нужен: первый слайд сразу по содержанию, тип title не используй."
+    own = [x.get("name") for x in o.get("slides_photos") or [] if x.get("name")]
+    if own:
+        extra += ("\nСтудент загрузил свои фото и картинки. Для каждой сделай слайд image и впиши в «Картинка:» её точное "
+                  "название, тогда она встанет на слайд сама:\n" + "\n".join(f"- {c}" for c in own[:20]))
     if body.get("project_id"):
         caps = [c for c, _ in slide_images(p)]
         if caps:
             extra += ("\nГотовые рисунки этой работы (для слайдов image пиши в «Картинка:» точное название одного из них, "
                       "тогда он встанет на слайд сам):\n" + "\n".join(f"- {c}" for c in caps[:15]))
+    extra += ("\nДля слайдов image без готовой картинки опиши в «Картинка:» схему, которую можно собрать из блоков и стрелок "
+              "(например: «схема: пользователь → форма ввода → база данных»). Фото людей и мест не проси, их нет.")
+    if body.get("project_id"):
+        if o.get("slides_sources", True):
+            extra += ("\nКогда опираешься на источник из списка литературы работы, ставь его номер в квадратных скобках, как в тексте "
+                      "работы: [3]. Слайд «Источники» добавится сам, отдельно его не делай. Номеров, которых нет в списке, не придумывай.")
+    else:
+        extra += ("\nЕсли в материале есть список литературы, перед последним слайдом поставь bullets «Источники» с 3-6 главными "
+                  "записями из этого списка слово в слово. Если списка нет, такой слайд не делай и источники не выдумывай.")
     prompt = prompts.slides_prompt(topic, count, purpose, source, extra)
 
     def gen():
@@ -226,7 +321,8 @@ def project_pptx(pid: str):
     p = load_project(pid)
     if not p["slides"]:
         raise HTTPException(400, "Сначала создай слайды")
-    return save_pptx(f"Презентация {p['name'] or p['topic']}", build_pptx(p["slides"], p["slides_theme"], project_meta(p)))
+    return save_pptx(f"Презентация {p['name'] or p['topic']}",
+                     build_pptx(p["slides"], p["slides_theme"], slides_extra_meta(p, project_meta(p)), p.get("slides_custom")))
 
 
 @app.post("/api/decks/{did}/pptx")
@@ -234,5 +330,92 @@ def deck_pptx(did: str):
     d = load_deck(did)
     if not d["slides"]:
         raise HTTPException(400, "Сначала создай слайды")
-    meta = slide_meta(d["title_page"], d["topic"])
-    return save_pptx(f"Презентация {d['name'] or d['topic']}", build_pptx(d["slides"], d["slides_theme"], meta))
+    meta = slides_extra_meta(d, slide_meta(d["title_page"], d["topic"]))
+    return save_pptx(f"Презентация {d['name'] or d['topic']}", build_pptx(d["slides"], d["slides_theme"], meta, d.get("slides_custom")))
+
+
+# ---------- PPT-03, AI-02: схемы для слайдов с картинкой по описанию ----------
+def _slides_owner(kind, did):
+    if kind == "project":
+        p = load_project(did)
+        return p, slides_extra_meta(p, project_meta(p)), save_project, pdoc(p)
+    d = load_deck(did)
+    return d, slides_extra_meta(d, slide_meta(d["title_page"], d["topic"])), save_deck, ("deck", d["id"], d.get("name") or d.get("topic") or "Презентация")
+
+
+def project_sources(p):
+    """Список литературы проекта {номер: запись} и номера неподтверждённых записей (пометка или сверка «не найдено»)."""
+    h = _src_heading(tu.parse_plan(p["plan"]))
+    lines = quality.source_lines(p["sections"].get(h, "") if h else "")
+    cache = p.get("src_check") or {}
+    bad = {n for n, t in lines.items() if srcverify.MARK in t or (cache.get(srcverify.key(f"{n}. {t}")) or {}).get("status") == "missing"}
+    return {n: t.replace(srcverify.MARK, "").strip() for n, t in lines.items()}, bad
+
+
+@app.get("/api/slides/unfilled")
+def slides_unfilled(kind: str, id: str):
+    """Проверка перед сборкой: пустые слайды с картинкой (PPT-03) и ссылки [n] на слайдах (PPT-02)."""
+    import pptx_export
+    o, meta = _slides_owner(kind, id)[:2]
+    out = {"slides": [i + 1 for i in pptx_export.unfilled_images(o.get("slides") or [], meta)], "warnings": []}
+    if kind == "project":
+        src, bad = project_sources(o)
+        r = pptx_export.check_links(o.get("slides") or [], src, bad)
+        if not src:
+            out["warnings"].append("В работе нет списка литературы, слайд «Источники» не добавлен.")
+        if r["missing"]:
+            out["warnings"].append("На слайдах есть ссылки на номера, которых нет в списке литературы: " + ", ".join(f"[{n}]" for n in r["missing"]) + ".")
+        if r["unconfirmed"]:
+            out["warnings"].append("Слайды ссылаются на неподтверждённые источники: " + ", ".join(f"[{n}]" for n in r["unconfirmed"]) + ". В слайд «Источники» они не попадут.")
+    return out
+
+
+@app.post("/api/slides/fill_images")
+def slides_fill_images(body: dict):
+    """Для слайдов с картинкой без фото и без подходящего рисунка рисуется схема по описанию.
+    Лимит схем за раз и число повторов ограничены (AI-02), причина каждой неудачи записывается."""
+    import pptx_export
+    kind, did = body.get("kind", "deck"), body["id"]
+    o, meta, saver, doc = _slides_owner(kind, did)
+    lim = (load_settings().get("figures") or {})
+    max_n, retries = int(body.get("max") or lim.get("slides_max", 6)), max(0, min(3, int(lim.get("retries", 2))))
+    todo = pptx_export.unfilled_images(o.get("slides") or [], meta)
+    report, start_spend = [], SPEND.month()
+    llm = make_llm(task="figure", doc=doc)
+    for idx in todo[:max_n]:
+        s = o["slides"][idx]
+        desc = s.get("image") or s.get("title") or "схема"
+        ctx = f"Слайд «{s.get('title', '')}». Тезисы: {'; '.join(s.get('bullets') or [])}. Заметки докладчика: {s.get('notes', '')[:1500]}"
+        rec = {"slide": idx + 1, "title": s.get("title", ""), "attempts": 0, "log": [], "status": ""}
+        for attempt in range(retries + 1):
+            rec["attempts"] = attempt + 1
+            try:
+                spec = llm.complete_json("Ты рисуешь схемы для слайдов учебной презентации и отвечаешь строго JSON. "
+                                         "Если это фото или скриншот, который нельзя собрать из блоков, верни {\"type\":\"skip\"}.",
+                                         prompts.fill(prompts.get("figure_spec"), caption=desc, topic=o.get("topic") or "", context=ctx),
+                                         diagrams.figure_schema(), 9000)
+                if not isinstance(spec, dict) or spec.get("type") in (None, "skip"):
+                    rec["status"] = "skip"
+                    rec["log"].append("нужно фото или скриншот: загрузи картинку в слайд")
+                    break
+                png = diagrams.render(spec)
+                name = f"slide_{did}_{idx}_{int(time.time() * 1000)}.png"
+                (FIG_DIR / name).write_bytes(png)
+                o = _slides_owner(kind, did)[0]
+                old = o["slides"][idx].get("fig")
+                if old:
+                    (FIG_DIR / old).unlink(missing_ok=True)
+                o["slides"][idx]["fig"] = name
+                saver(o)
+                rec["status"], rec["file"] = "ok", name
+                break
+            except Exception as e:  # noqa: BLE001
+                msg = friendly_error(e) if not isinstance(e, (ValueError, KeyError)) else f"схема не собралась: {e}"
+                rec["log"].append(f"попытка {attempt + 1}: {msg}")
+                if attempt == retries:
+                    rec["status"], rec["error"] = "error", msg
+        report.append(rec)
+    left = len(todo) - min(len(todo), max_n)
+    spent = round(SPEND.month() - start_spend, 4)
+    return {"items": report, "ok": sum(r["status"] == "ok" for r in report), "left": left, "spent": spent,
+            "message": f"Схем нарисовано: {sum(r['status'] == 'ok' for r in report)} из {len(report)}" + (f"; ещё {left} по лимиту за раз" if left else "") + (f"; потрачено около ${spent:.3f}" if spent else "")}

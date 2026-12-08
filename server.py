@@ -1,5 +1,6 @@
 """Локальный сервер приложения. Работает только на 127.0.0.1, наружу не виден."""
 import base64
+import contextvars
 import io
 import httpx
 import json
@@ -21,6 +22,8 @@ from fastapi.staticfiles import StaticFiles
 import codetools
 import office
 import textru
+import skillmat
+import srcverify
 import plagiat
 import prompts
 import quality
@@ -39,6 +42,7 @@ FROZEN = bool(getattr(sys, "frozen", False))  # запущено из .exe (PyIn
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 RES_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))  # где лежат static и прочие ресурсы
 DATA_DIR = APP_DIR / "data"
+skillmat.DIR = DATA_DIR / "skills"
 PROJECTS_DIR = DATA_DIR / "projects"
 LABS_DIR = DATA_DIR / "labs"
 DECKS_DIR = DATA_DIR / "decks"
@@ -50,8 +54,72 @@ for d in (PROJECTS_DIR, LABS_DIR, DECKS_DIR, BATCH_DIR, EXPORTS_DIR):
 
 CHARS_PER_PAGE = 1800
 MANUAL_LIMIT = 400000  # храним методичку целиком; в запрос идёт нужная часть
+
+# ---------- пределы загрузок (P1-03 аудита) ----------
+# Крупные файлы поддерживаются намеренно: пределы высокие и свои у каждого вида загрузки. Размер проверяется
+# до чтения (FastAPI уже держит большой файл во временном файле на диске), содержимое читается потоком.
+MB = 1024 * 1024
+UPLOAD_LIMITS = {
+    "doc": (300 * MB, "методички и материалы (PDF, DOCX, TXT)"),
+    "docx": (200 * MB, "документы Word"),
+    "report": (200 * MB, "отчёты Антиплагиата"),
+    "image": (40 * MB, "одно фото или картинка"),
+    "ocr_total": (250 * MB, "все фото одного распознавания вместе"),
+    "json": (20 * MB, "файл настроек"),
+    "data": (2 * MB, "файл исходных данных лабы"),
+    "update": (400 * MB, "архив обновления"),
+}
+UPDATE_MAX_UNPACKED = 1536 * MB
+UPDATE_MAX_FILES = 20000
+
+
+def upload_size(file):
+    """Размер загруженного файла без чтения в память."""
+    f = file.file
+    pos = f.tell()
+    f.seek(0, 2)
+    size = f.tell()
+    f.seek(pos)
+    return size
+
+
+def check_upload(file, kind):
+    limit, what = UPLOAD_LIMITS[kind]
+    size = upload_size(file)
+    if size > limit:
+        raise HTTPException(413, f"Файл «{file.filename}» весит {size / MB:.0f} МБ, а предел для этого вида загрузки "
+                                 f"({what}) {limit // MB} МБ.")
+    return size
+
+
+async def read_limited(file, kind):
+    """Проверка размера до чтения, потом содержимое целиком (для файлов, которые парсер ждёт байтами)."""
+    check_upload(file, kind)
+    await file.seek(0)
+    return await file.read()
 USAGE = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
 SPEND = Usage(DATA_DIR / "usage.json")
+
+
+class RouteLog:
+    """AI-01: журнал маршрутизатора. Каждый уход на резервную модель и каждый пропуск модели с причиной."""
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+
+    def load(self):
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+
+    def event(self, cls, model, why):
+        with self.lock:
+            ev = (self.load() + [{"t": int(time.time()), "cls": cls, "model": model, "why": str(why)[:300]}])[-100:]
+            storage.write_json(self.path, ev)
+
+
+ROUTE_LOG = RouteLog(DATA_DIR / "routing_log.json")
 HIST = History(DATA_DIR / "history")
 
 from contextlib import asynccontextmanager  # noqa: E402
@@ -63,7 +131,35 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="Учебный писатель", lifespan=lifespan)
+# справка OpenAPI и /docs в готовом приложении не нужны (P2-10 аудита)
+app = FastAPI(title="Учебный писатель", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+# ---------- защита локального API от чужих сайтов (P2-10 аудита) ----------
+# Сервер слушает только 127.0.0.1, но браузер может отправить туда запрос со стороннего сайта. Поэтому:
+# 1) Host должен быть локальным (защита от DNS rebinding);
+# 2) запрос, который что-то меняет, должен нести секрет этого запуска (заголовок X-UW-Token из страницы приложения)
+#    или прийти со своего же адреса (Origin), как sendBeacon при закрытии окна.
+import secrets as _secrets  # noqa: E402
+from fastapi.responses import HTMLResponse  # noqa: E402
+SESSION_SECRET = _secrets.token_urlsafe(32)
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
+
+
+@app.middleware("http")
+async def local_only(request, call_next):
+    host = (request.headers.get("host") or "").strip().lower()
+    hostname = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
+    if hostname not in LOCAL_HOSTS:
+        return JSONResponse({"detail": "Запрос не к локальному приложению"}, status_code=403)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        tok = request.headers.get("x-uw-token", "")
+        origin = request.headers.get("origin", "")
+        same = origin in (f"http://{host}", f"https://{host}")
+        if not (_secrets.compare_digest(tok, SESSION_SECRET) if tok else same):
+            return JSONResponse({"detail": "Запрос отклонён: он пришёл не из окна приложения"}, status_code=403)
+    # AI-01: ручной выбор модели на операцию приходит заголовком из окна приложения
+    ROUTE_OVERRIDE.set(request.headers.get("x-uw-model", "")[:120])
+    return await call_next(request)
 
 
 from fastapi.exceptions import RequestValidationError  # noqa: E402
@@ -189,14 +285,73 @@ GATEWAY_MODELS = ["sonnet-5.5", "opus-5.5", "haiku-5.5", "fable-5.2", "fable-5.1
                   "gemini-3.5-flash-lite", "gemini-carbon", "grok-4.7", "grok-4.6", "deepseek-v4.1", "deepseek-v4.1-flash-1017",
                   "glm-5.4", "glm-5.3", "glm-5.3-flash", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3", "kimi-k2.7",
                   "qwen-3.8-max", "qwen-3.7-flash"]
+# Модель одна на все задачи: Claude Opus 5.5. Выбор моделей убран из интерфейса (правка 4 версии 2.1).
+# Для OpenAI-совместимого шлюза название модели можно вписать в «Подключении»: там имена бывают другие.
+MAIN_MODEL = "claude-opus-5-5"
+
+# AI-01: классы задач для автоподбора. Роль из матрицы пользователя -> семейство модели; ID берётся только из каталога шлюза
+ROUTE_CLASSES = {
+    "plan": {"label": "План, методология, сложная аналитика", "role": "opus"},
+    "text": {"label": "Основной текст: главы, введение, выводы, отчёты", "role": "sonnet"},
+    "figures": {"label": "Схемы, диаграммы, таблицы", "role": "sonnet"},
+    "complex": {"label": "Программирование, сложные расчёты и моделирование", "role": "fable"},
+    "proofread": {"label": "Вычитка, опечатки, перефразирование, перевод", "role": "haiku"},
+}
+TASK_CLASS = {"plan": "plan", "review": "plan", "text": "text", "report": "text", "slides": "text", "explain": "text",
+              "trainer": "text", "style": "text", "figure": "figures", "code": "complex", "proofread": "proofread",
+              "paraphrase": "proofread", "translate": "proofread"}
+ROUTE_OVERRIDE = contextvars.ContextVar("route_override", default="")
+
+
+def route_suggest(ids):
+    """Стартовая матрица по каталогу: Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2 (иначе Fable 5). Нет в каталоге: пусто."""
+    low = {i: i.lower().replace("_", "-") for i in ids}
+
+    def find(fam, pats):
+        for pat in pats:
+            c = [i for i, v in low.items() if fam in v and re.search(pat, v)]
+            if c:
+                return sorted(c, key=lambda i: (("thinking" in low[i]) or ("fast" in low[i]), len(i)))[0]
+        return ""
+    v55 = [r"5[.-]?5(?!\d)"]
+    fam = {"opus": find("opus", v55), "sonnet": find("sonnet", v55), "haiku": find("haiku", v55),
+           "fable": find("fable", [r"5[.-]?2(?!\d)", r"fable[-.]?5(?![.-]?\d)"])}
+    return {k: fam[c["role"]] for k, c in ROUTE_CLASSES.items()}, fam
+
+
+def route_model(s, task, kind="model"):
+    """Модель для одного вызова API. Возвращает (модель или "", класс, почему). Пусто: обычная модель настроек.
+    Модель назначается на вызов целиком и внутри него не меняется; в каталоге нет: не вызываем выдуманный ID."""
+    rt = s.get("routing") or {}
+    if s.get("provider") != "octava" or not rt.get("on") or not task:
+        return "", "", ""  # вызовы без назначения (поиск в интернете, AI-лаборатория) всегда идут через основную модель
+    cat = set(rt.get("catalog") or [])
+    cls = TASK_CLASS.get(task or "", "text")
+    ov = (ROUTE_OVERRIDE.get() or "").strip()
+    if ov:
+        if ov in cat:
+            return ov, cls, "выбрана вручную"
+        return "", cls, f"ручная модель {ov} не найдена в каталоге"
+    m = ((rt.get("classes") or {}).get(cls) or "").strip()
+    if not m:
+        return "", cls, "для класса модель не задана"
+    if cat and m not in cat:
+        return "", cls, f"{m} нет в каталоге шлюза"
+    return m, cls, "автоподбор"
+# OctavApi (octavapi.shop): один ключ на много моделей. Claude-модели принимаются в формате Anthropic по корневому адресу,
+# список моделей отдаёт OpenAI-адрес /v1/models (проверка ключа без списания токенов).
+OCTAVA_BASE = "https://octavapi.shop"
+PROVIDERS = ("anthropic", "octava", "custom")
 PROFILE_KEYS = ["student", "group", "university", "faculty", "specialty", "department", "course", "city", "ministry", "supervisor", "gender"]
 
 
 def default_settings():
-    s = {"api_key": "", "proxy": "", "base_url": "", "api_format": "anthropic", "model": "claude-sonnet-5-5",
-         "style_model": "claude-sonnet-5-5", "search_model": "claude-sonnet-5-5",
+    s = {"api_key": "", "provider": "anthropic", "provider_model": "", "proxy": "", "base_url": "", "api_format": "anthropic", "model": MAIN_MODEL,
+         "style_model": MAIN_MODEL, "search_model": MAIN_MODEL,
          "task_models": {k: "" for k in ("plan", "text", "code", "report", "explain", "review", "slides", "trainer")},
-         "memory": [], "python_path": "", "textru_key": "", "code": {"vs_project": True, "listing_images": False},
+         # AI-01: автоподбор модели по назначению, только для OctavApi, по умолчанию выключен
+         "routing": {"on": False, "classes": {k: "" for k in ROUTE_CLASSES}, "fallback": "", "catalog": [], "catalog_at": 0},
+         "memory": [], "python_path": "", "textru_key": "", "figures": {"retries": 2, "max_run": 12, "slides_max": 6, "budget_usd": 0}, "skills": {"editor": True, "translator": True}, "code": {"vs_project": True, "listing_images": False, "guard": True, "run_ack": False},
          "persona": {"name": "", "work_type": "Курсовой проект", "pages": 30, "level": "студент бакалавриата", "discipline": "",
                      "language": "", "ide": "", "comments": "средне", "naming": "английские", "explain": "простыми словами",
                      "start": "home", "tips": True, "wishes": ""},
@@ -214,7 +369,7 @@ def default_settings():
 
 
 MEMORY_MAX = 40
-NESTED = ("profile", "format", "filter", "prices", "budget", "backup", "reseller", "task_models", "style_profile", "notify")
+NESTED = ("profile", "format", "filter", "prices", "budget", "backup", "reseller", "task_models", "style_profile", "notify", "routing", "figures")
 # прошлые значения по умолчанию: если в настройках лежит ровно такой текст, значит его не трогали, и берём новый
 OLD_FILTER_DEFAULTS = {"replacements": [tu.DEFAULT_REPLACEMENTS.replace("на сегодняшний день => сегодня\n", "в настоящее время => сейчас\nна сегодняшний день => сейчас\n")]}
 
@@ -241,6 +396,14 @@ def load_settings():
             else:
                 s[k].update(v)
         s.update(saved)
+    if s.get("provider") == "octava":
+        s["base_url"], s["api_format"] = OCTAVA_BASE, "anthropic"
+    elif s.get("provider") == "anthropic":
+        s["base_url"], s["api_format"] = "", "anthropic"
+    if s.get("api_format") != "openai":
+        m = (s.get("provider_model") or "").strip() if s.get("provider") != "anthropic" else ""
+        s["model"] = s["style_model"] = s["search_model"] = m or MAIN_MODEL
+        s["task_models"] = {k: "" for k in s["task_models"]}
     prompts.PROFILE["profile"] = s["profile"]
     prompts.PROFILE["requirements"] = s["requirements"]
     prompts.PROFILE["filter"] = s["filter"]
@@ -248,6 +411,8 @@ def load_settings():
     prompts.PROFILE["memory"] = s.get("memory") or []
     prompts.PROFILE["persona"] = s.get("persona") or {}
     runner.PY_OVERRIDE["path"] = s.get("python_path") or ""
+    runner.GUARD["on"] = s["code"].get("guard", True) is not False
+    runner.GUARD["deny"] = [DATA_DIR] + ([Path(s["backup"]["dir"])] if s["backup"].get("dir") else [])
     import docx_export
     docx_export.LISTING_IMAGES["on"] = bool(s["code"].get("listing_images"))
     return s
@@ -290,19 +455,21 @@ def title_from_profile():
     return {"ministry": pr.get("ministry", ""), "university": pr.get("university", ""), "faculty": pr.get("faculty", ""),
             "specialty": pr.get("specialty", ""), "department": pr.get("department", ""),
             "student": pr.get("student", ""), "group": pr.get("group", ""), "supervisor": pr.get("supervisor", ""),
-            "gender": pr.get("gender", ""), "city": pr.get("city", ""), "year": ""}  # пустой год = год сборки
+            "gender": pr.get("gender", ""), "city": pr.get("city", ""), "city_comma": bool(pr.get("city_comma")), "year": ""}  # пустой год = год сборки
 
 
 def public_settings(s):
     k = s["api_key"]
     env = os.environ.get("ANTHROPIC_API_KEY", "")
     return {"has_key": bool(k), "key_hint": f"{k[:10]}…{k[-4:]}" if len(k) > 16 else "",
+            "provider": s.get("provider", "anthropic"), "provider_model": s.get("provider_model", ""), "main_model": MAIN_MODEL,
             "env_key_hint": f"{env[:10]}…{env[-4:]}" if env and not k and len(env) > 16 else "",
             "onedrive": "onedrive" in str(APP_DIR).lower(), "app_dir": str(APP_DIR),
             "python_path": s.get("python_path", ""), "python_used": " ".join(runner.python_exe() or []),
-            "has_textru": bool(s.get("textru_key")), "code": s["code"], "dotnet": codetools.dotnet_sdks()[-1:] or [], "persona": s["persona"],
+            "has_textru": bool(s.get("textru_key")), "skills": s.get("skills") or {}, "code": s["code"], "dotnet": codetools.dotnet_sdks()[-1:] or [], "persona": s["persona"],
             "proxy": s["proxy"], "base_url": s["base_url"], "api_format": s["api_format"], "model": s["model"],
             "style_model": s["style_model"], "search_model": s["search_model"], "task_models": s["task_models"],
+            "routing": s["routing"], "route_classes": ROUTE_CLASSES,
             "gateway_models": GATEWAY_MODELS,
             "profile": s["profile"], "requirements": s["requirements"], "format": s["format"],
             "filter": s["filter"], "filter_default": tu.DEFAULT_FILTER, "memory": s.get("memory") or [], "notify": s["notify"],
@@ -331,10 +498,27 @@ def make_llm(kind="model", doc=None, task=None):
             raise HTTPException(400, f"Токены посредника закончились: потрачено {used:,.0f} из {float(r['balance']):,.0f}. "
                                      "Пополни ключ и обнови баланс в «Настройках».".replace(",", " "))
     model = (s["task_models"].get(task) or "").strip() if task else ""
+    routed, cls, why = route_model(s, task, kind)
+    if routed:
+        model = routed
+    elif why and why != "для класса модель не задана" and cls:
+        ROUTE_LOG.event(cls, s["model"], why)  # предупреждение видно в настройках, модель берётся обычная
     llm = LLM(s["api_key"], model or s[kind], USAGE, proxy=s["proxy"], base_url=s["base_url"], api_format=s["api_format"])
-    llm.fallback_model = s["model"] if (model or s[kind]) != s["model"] else ""
+    fb = ((s.get("routing") or {}).get("fallback") or "").strip() if routed else ""
+    llm.fallback_model = fb or (s["model"] if (model or s[kind]) != s["model"] else "")
+    llm.route_class = cls
     prices = s["prices"]
-    llm.on_usage = lambda m, i, o, cr, cw, web: SPEND.add(prices, m, i, o, cr, cw, web, doc, reseller=r)
+    t0 = [time.time()]
+
+    def on_usage(m, i, o, cr, cw, web):
+        ms = int((time.time() - t0[0]) * 1000)
+        t0[0] = time.time()
+        if getattr(llm, "fell_back", "") and not getattr(llm, "_fb_logged", False):
+            llm._fb_logged = True
+            ROUTE_LOG.event(cls or TASK_CLASS.get(task or "", "text"), m, llm.fell_back)
+        SPEND.add(prices, m, i, o, cr, cw, web, doc, reseller=r,
+                  task=cls or TASK_CLASS.get(task or "", "text"), ms=ms, retry=bool(getattr(llm, "fell_back", "")))
+    llm.on_usage = on_usage
     return llm
 
 
@@ -406,15 +590,44 @@ def get_settings():
 @app.put("/api/settings")
 def put_settings(body: dict):
     s = load_settings()
-    for k in ("proxy", "base_url", "api_format", "model", "style_model", "search_model", "requirements", "python_path"):
+    for k in ("proxy", "base_url", "api_format", "model", "style_model", "search_model", "requirements", "python_path", "provider_model"):
         if k in body:
             s[k] = (body[k] or "").strip()
-    for k in ("profile", "format", "filter", "prices", "budget", "backup", "reseller", "task_models", "style_profile", "notify", "code", "persona"):
+    if body.get("provider") in PROVIDERS:
+        if body["provider"] != s.get("provider"):
+            s["provider_model"] = body.get("provider_model", "")
+        s["provider"] = body["provider"]
+        if s["provider"] == "custom" and s.get("base_url") in ("", OCTAVA_BASE) and "base_url" not in body:
+            s["base_url"] = ""
+    for k in ("profile", "format", "filter", "prices", "budget", "backup", "reseller", "task_models", "style_profile", "notify", "code", "persona", "skills"):
         if isinstance(body.get(k), dict):
             was = bool(s["reseller"].get("enabled"))
             s[k].update(body[k])
             if k == "reseller" and s["reseller"].get("enabled") and not was and not s["reseller"].get("since"):
                 s["reseller"]["since"] = time.strftime("%Y-%m-%d")  # прошлые траты с официальным ключом не считаем
+    if isinstance(body.get("figures"), dict):
+        # AI-02: лимиты схем; числа ограничены, чтобы опечатка не запустила сотню генераций
+        lim = {"retries": (0, 3), "max_run": (1, 50), "slides_max": (1, 30), "budget_usd": (0, 100)}
+        for k, (lo, hi) in lim.items():
+            if k in body["figures"]:
+                try:
+                    v = float(str(body["figures"][k]).replace(",", "."))
+                    s["figures"][k] = max(lo, min(hi, v if k == "budget_usd" else int(v)))
+                except (TypeError, ValueError):
+                    pass
+    if isinstance(body.get("routing"), dict):
+        # AI-01: модели только из каталога шлюза, выдуманный ID не сохраняется; каталог пишет только сервер
+        rb, rt = body["routing"], s["routing"]
+        cat = set(rt.get("catalog") or [])
+        if "on" in rb:
+            rt["on"] = bool(rb["on"])
+        for k, v in (rb.get("classes") or {}).items():
+            if k in ROUTE_CLASSES:
+                v = str(v or "").strip()
+                rt.setdefault("classes", {})[k] = v if (not v or v in cat) else rt.get("classes", {}).get(k, "")
+        if "fallback" in rb:
+            v = str(rb["fallback"] or "").strip()
+            rt["fallback"] = v if (not v or v in cat) else rt.get("fallback", "")
     if isinstance(body.get("memory"), list):
         s["memory"] = [{"text": str(m.get("text", "")).strip()[:600], "scope": m.get("scope") if m.get("scope") in prompts.MEMORY_SCOPES else "all",
                         "only": str(m.get("only", "")).strip()[:60],
@@ -429,7 +642,93 @@ def put_settings(body: dict):
     if body.get("use_env_key") and os.environ.get("ANTHROPIC_API_KEY"):
         s["api_key"] = os.environ["ANTHROPIC_API_KEY"].strip()
     write_settings(s)
-    return public_settings(s)
+    return public_settings(load_settings())  # заново: подключение (адрес, формат, модель) выводится из провайдера
+
+
+def pick_opus(ids):
+    """Из списка моделей шлюза выбирает Claude Opus 5.5: имена бывают claude-opus-5-5, claude-opus-5.5, opus-5.5 и т.п."""
+    low = {i: i.lower().replace("_", "-") for i in ids}
+    exact = [i for i, v in low.items() if "opus" in v and re.search(r"5[.-]?5(?!\d)", v)]
+    if exact:
+        return sorted(exact, key=lambda i: (("thinking" in low[i]) or ("fast" in low[i]), len(i)))[0]
+    opus = [i for i, v in low.items() if "opus" in v]
+    if opus:
+        ver = lambda i: [int(x) for x in re.findall(r"\d+", low[i])[:2]]  # noqa: E731
+        return sorted(opus, key=ver)[-1]
+    return ""
+
+
+@app.post("/api/settings/provider_models")
+def provider_models(body: dict | None = None):
+    """Проверка ключа шлюза без списания токенов: GET /v1/models. Находит ID Claude Opus 5.5 и по желанию сохраняет его."""
+    s = load_settings()
+    if not s["api_key"]:
+        return {"ok": False, "message": "Сначала вставь ключ."}
+    base = OCTAVA_BASE if s.get("provider") == "octava" else (s.get("base_url") or "https://api.anthropic.com").rstrip("/")
+    url = base + ("/models" if base.endswith("/v1") else "/v1/models")
+    try:
+        with httpx.Client(proxy=s["proxy"] or None, timeout=30) as c:
+            r = c.get(url, headers={"Authorization": f"Bearer {s['api_key']}", "x-api-key": s["api_key"], "anthropic-version": "2023-06-01"})
+    except httpx.HTTPError as e:
+        return {"ok": False, "message": f"Нет связи с {base}: {e}"}
+    if r.status_code in (401, 403) or "2001" in r.text[:300]:
+        t = r.text.lower()
+        why = ("ключ отозван в кабинете, вставь действующий" if "revoked" in t else
+               "лишний пробел или вставлен промокод вместо ключа" if "not accepted" in t else "проверь, что вставлен ключ из раздела «Ключи»")
+        return {"ok": False, "message": f"Ключ не принят: {why}."}
+    if r.status_code != 200:
+        return {"ok": False, "message": f"Шлюз ответил {r.status_code}: {r.text[:200]}"}
+    try:
+        ids = [m.get("id") for m in (r.json().get("data") or []) if m.get("id")]
+    except ValueError:
+        return {"ok": False, "message": "Шлюз вернул не JSON: проверь адрес."}
+    claude = [i for i in ids if "claude" in i.lower() or any(w in i.lower() for w in ("opus", "sonnet", "haiku"))]
+    pick = pick_opus(ids)
+    if body and body.get("apply") and pick:
+        s["provider_model"] = pick
+        write_settings(s)
+        load_settings()
+    return {"ok": True, "models": ids, "claude": claude, "pick": pick, "count": len(ids),
+            "message": (f"Ключ работает, моделей: {len(ids)}. Claude Opus 5.5 на этом ключе: {pick}." if pick else
+                        f"Ключ работает, моделей: {len(ids)}, но Claude Opus среди них не нашлось. Выбери ID вручную.")}
+
+
+@app.post("/api/routing/catalog")
+def routing_catalog():
+    """AI-01: каталог моделей OctavApi (GET /v1/models, токены не тратятся). Пустые классы заполняются
+    стартовой матрицей из того, что реально есть в каталоге; ручной выбор не трогаем."""
+    s = load_settings()
+    if s.get("provider") != "octava":
+        return {"ok": False, "message": "Автоподбор работает только с OctavApi."}
+    r = provider_models()
+    if not r.get("ok"):
+        return r
+    rt = s["routing"]
+    rt["catalog"], rt["catalog_at"] = r["models"], int(time.time())
+    sug, fam = route_suggest(r["models"])
+    for k, v in sug.items():
+        cur = (rt["classes"].get(k) or "")
+        if not cur or cur not in r["models"]:
+            rt["classes"][k] = v
+    if not rt.get("fallback") or rt["fallback"] not in r["models"]:
+        rt["fallback"] = r.get("pick") or ""
+    write_settings(s)
+    load_settings()
+    miss = [n for n, v in (("Opus 5.5", fam["opus"]), ("Sonnet 5.5", fam["sonnet"]), ("Haiku 5.5", fam["haiku"]), ("Fable 5.2 или 5", fam["fable"])) if not v]
+    return {"ok": True, "routing": rt, "found": fam, "missing": miss,
+            "message": f"Каталог загружен: моделей {len(r['models'])}." + (f" Нет в каталоге: {', '.join(miss)}. Для этих классов выбери модель сам или оставь основную." if miss else "")}
+
+
+@app.get("/api/routing/report")
+def routing_report():
+    """AI-01: журнал маршрутизатора и учёт по модели и классу задачи."""
+    stats = []
+    for m, per in (SPEND.data.get("by_model") or {}).items():
+        for cls, v in per.items():
+            stats.append({"model": m, "cls": cls, "label": (ROUTE_CLASSES.get(cls) or {}).get("label", cls), **v,
+                          "avg_ms": int(v["ms"] / v["req"]) if v.get("req") else 0, "cost": round(v["cost"], 4)})
+    stats.sort(key=lambda x: -x["cost"])
+    return {"events": ROUTE_LOG.load()[-30:][::-1], "stats": stats}
 
 
 @app.post("/api/settings/test")
@@ -458,5 +757,14 @@ for _part in SRV_PARTS:
 import hub  # noqa: E402  новый код учебного центра живёт в отдельном модуле (пункт 19: server.py дальше не растёт)
 hub.attach(sys.modules[__name__])
 app.include_router(hub.router)
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+def index_page():
+    """Страница приложения с секретом этого запуска: чужой сайт прочитать его не может."""
+    html = (RES_DIR / "static" / "index.html").read_text(encoding="utf-8")
+    html = html.replace("<head>", f'<head>\n<meta name="uw-token" content="{SESSION_SECRET}">', 1)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
 app.mount("/", StaticFiles(directory=RES_DIR / "static", html=True), name="static")
 

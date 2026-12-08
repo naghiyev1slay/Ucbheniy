@@ -37,9 +37,17 @@ def docx_to_pdf(src: Path) -> Path:
         if not soffice and Path(cand).exists():
             soffice = cand
     if soffice:
-        subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", str(src.parent), str(src)],
-                       capture_output=True, timeout=180)
+        conv = lambda: subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", str(src.parent), str(src)],  # noqa: E731
+                                      capture_output=True, timeout=180)
+        conv()
         if dst.exists():
+            # LibreOffice не пересчитывает поле содержания: берём настоящие номера страниц из PDF и собираем ещё раз (DOC-01)
+            try:
+                import docx_export as _dx
+                if _dx.fix_toc_pages(src, dst):
+                    conv()
+            except Exception:  # noqa: BLE001
+                pass
             return dst
     raise HTTPException(400, "Для PDF нужен Microsoft Word или LibreOffice на компьютере." + word_err)
 
@@ -114,7 +122,7 @@ def search_all(q: str = ""):
 
 # ---------- обновление из архива ----------
 APP_VERSION = "1.0"
-KEEP = {"data", "Готовые работы", "prompts.json", ".venv", "Резервные копии"}
+KEEP = {"data", "Готовые работы", "prompts.json", ".venv", ".uv", "Резервные копии", ".update_staging", ".update_rollback"}
 
 
 @app.get("/api/version")
@@ -123,23 +131,71 @@ def version():
     return {"version": v.read_text(encoding="utf-8").strip() if v.exists() else APP_VERSION}
 
 
+def deps_fingerprint():
+    """Что описывает библиотеки: uv.lock, а у старых версий requirements.txt."""
+    return "\n".join((APP_DIR / n).read_text(encoding="utf-8") if (APP_DIR / n).exists() else "" for n in ("uv.lock", "requirements.txt"))
+
+
+def find_uv():
+    """uv из папки программы (так его ставит START.bat) или из PATH."""
+    import shutil
+    for p in (APP_DIR / ".uv" / ("uv.exe" if os.name == "nt" else "uv"),):
+        if p.exists():
+            return str(p)
+    return shutil.which("uv") or ""
+
+
+def deps_sync():
+    """Библиотеки ровно по uv.lock через uv sync; без uv запасной путь через pip и requirements.txt.
+    Возвращает (получилось, чем ставили)."""
+    uv = find_uv()
+    if uv and (APP_DIR / "uv.lock").exists():
+        env = dict(os.environ, UV_LINK_MODE="copy", UV_NO_PROGRESS="1")
+        for extra in (["--extra", "window", "--extra", "heic"], []):
+            try:
+                r = subprocess.run([uv, "sync", "--frozen", "-q", *extra], cwd=str(APP_DIR), env=env,
+                                   capture_output=True, text=True, timeout=900)
+            except (OSError, subprocess.TimeoutExpired):
+                break
+            if r.returncode == 0:
+                return True, "uv"
+    try:
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(APP_DIR / "requirements.txt")],
+                           capture_output=True, text=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired):
+        return False, "pip"
+    return r.returncode == 0, "pip"
+
+
 @app.post("/api/update")
 async def update_app(file: UploadFile = File(...)):
+    """Обновление из zip (P2-09 аудита): пределы размера и числа файлов, проверка распакованного объёма и SHA-256 по
+    MANIFEST.json, распаковка во временную папку, проверка синтаксиса Python, замена с копией старых файлов и откат,
+    если не встали библиотеки. MANIFEST защищает от повреждённого архива, но не подписан: подделку целиком он не отличит."""
     if FROZEN:
         raise HTTPException(400, "Это версия .exe: чтобы обновить, закрой программу и замени папку программы новой. Папки data и «Готовые работы» перенеси в новую.")
-    data = await file.read()
+    check_upload(file, "update")
+    file.file.seek(0)
     try:
-        z = zipfile.ZipFile(io.BytesIO(data))
+        z = zipfile.ZipFile(file.file)  # читается с диска, а не целиком в память
     except zipfile.BadZipFile:
         raise HTTPException(400, "Это не zip-архив")
-    names = z.namelist()
+    infos = z.infolist()
+    if len(infos) > UPDATE_MAX_FILES:
+        raise HTTPException(400, f"В архиве больше {UPDATE_MAX_FILES} файлов: это не обновление программы")
+    unpacked = sum(i.file_size for i in infos)
+    if unpacked > UPDATE_MAX_UNPACKED:
+        raise HTTPException(400, f"В распакованном виде архив занял бы {unpacked // MB} МБ, предел {UPDATE_MAX_UNPACKED // MB} МБ")
+    for i in infos:
+        if i.file_size > 50 * MB and i.file_size > 200 * max(1, i.compress_size):
+            raise HTTPException(400, f"Подозрительно сжатый файл «{i.filename}»: архив отклонён")
+    names = [i.filename for i in infos]
     root = next((n[: -len("server.py")] for n in names if n.endswith("server.py") and n.count("/") <= 1), None)
     if root is None or not ({root + "static/app.js", root + "static/js/99-start.js"} & set(names)):
         raise HTTPException(400, "В архиве нет файлов приложения (server.py и папка static)")
-    BACKUPS.make("перед обновлением")
-    old_req = (APP_DIR / "requirements.txt").read_text(encoding="utf-8") if (APP_DIR / "requirements.txt").exists() else ""
-    written = 0
-    for n in names:
+    plan = []  # (имя в архиве, относительный путь)
+    for i in infos:
+        n = i.filename
         if not n.startswith(root) or n.endswith("/"):
             continue
         rel = n[len(root):].replace("\\", "/")
@@ -150,16 +206,83 @@ async def update_app(file: UploadFile = File(...)):
         t = (APP_DIR / rel).resolve()
         if APP_DIR.resolve() not in t.parents:
             continue
-        t.parent.mkdir(parents=True, exist_ok=True)
-        t.write_bytes(z.read(n))
-        written += 1
-    new_req = (APP_DIR / "requirements.txt").read_text(encoding="utf-8") if (APP_DIR / "requirements.txt").exists() else ""
-    pip_msg = ""
-    if new_req != old_req:
-        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(APP_DIR / "requirements.txt")],
-                           capture_output=True, text=True, timeout=900)
-        pip_msg = "Новые библиотеки установлены." if r.returncode == 0 else "Не удалось поставить новые библиотеки, запусти START.bat."
-    return {"ok": True, "files": written, "pip": pip_msg, "version": version()["version"]}
+        plan.append((n, rel))
+    manifest = None
+    if root + "MANIFEST.json" in names:
+        try:
+            manifest = json.loads(z.read(root + "MANIFEST.json").decode("utf-8"))
+            assert isinstance(manifest.get("files"), dict)
+        except Exception:  # noqa: BLE001
+            raise HTTPException(400, "MANIFEST.json в архиве повреждён")
+    import hashlib
+    import shutil
+    stage = APP_DIR / ".update_staging"
+    shutil.rmtree(stage, ignore_errors=True)
+    stage.mkdir()
+    try:
+        hashes = {}
+        for n, rel in plan:
+            t = stage / rel
+            t.parent.mkdir(parents=True, exist_ok=True)
+            h = hashlib.sha256()
+            with z.open(n) as src, open(t, "wb") as out:
+                for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                    h.update(chunk)
+                    out.write(chunk)
+            hashes[rel] = h.hexdigest()
+        if manifest:
+            want = {k: v for k, v in manifest["files"].items()}
+            bad = [r for r, hv in hashes.items() if r != "MANIFEST.json" and want.get(r) != hv]
+            lost = [r for r in want if r not in hashes]
+            if bad or lost:
+                raise HTTPException(400, "Архив не совпадает с MANIFEST.json: " + ", ".join((bad + lost)[:5]) +
+                                    ". Скачай обновление заново.")
+        for rel in hashes:
+            if rel.endswith(".py"):
+                try:
+                    compile((stage / rel).read_text(encoding="utf-8"), rel, "exec")
+                except SyntaxError as e:
+                    raise HTTPException(400, f"В обновлении ошибка в {rel}, строка {e.lineno}: обновление не установлено")
+        BACKUPS.make("перед обновлением")
+        old_req = deps_fingerprint()
+        rollback = APP_DIR / ".update_rollback"
+        shutil.rmtree(rollback, ignore_errors=True)
+        rollback.mkdir()
+        created = []
+        for rel in hashes:
+            cur = APP_DIR / rel
+            if cur.exists():
+                (rollback / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cur, rollback / rel)
+            else:
+                created.append(rel)
+
+        def undo():
+            for rel in hashes:
+                if (rollback / rel).exists():
+                    shutil.copy2(rollback / rel, APP_DIR / rel)
+            for rel in created:
+                (APP_DIR / rel).unlink(missing_ok=True)
+        try:
+            for rel in hashes:
+                (APP_DIR / rel).parent.mkdir(parents=True, exist_ok=True)
+                os.replace(stage / rel, APP_DIR / rel)
+        except OSError as e:
+            undo()
+            raise HTTPException(500, f"Не удалось заменить файлы ({e}). Всё возвращено как было.")
+        pip_msg = ""
+        if deps_fingerprint() != old_req:
+            ok, how = deps_sync()
+            if not ok:
+                undo()
+                deps_sync()  # окружение возвращается к старому uv.lock, насколько получится
+                raise HTTPException(500, "Не удалось поставить новые библиотеки, поэтому обновление отменено и старая версия "
+                                         "возвращена. Проверь интернет и попробуй снова или запусти START.bat.")
+            pip_msg = f"Новые библиотеки установлены ({how})."
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return {"ok": True, "files": len(hashes), "pip": pip_msg, "version": version()["version"], "manifest": bool(manifest),
+            "warning": "" if manifest else "В архиве нет MANIFEST.json, поэтому целостность файлов не проверена."}
 
 
 # ---------- уведомления Windows ----------
@@ -242,7 +365,7 @@ def notify(body: dict):
 # ---------- перенос настроек ----------
 CONFIG_PARTS = {
     "profile": ("Профиль студента и требования вуза", ["profile", "requirements"]),
-    "models": ("Модели, адрес API, шлюз и бюджет", ["model", "style_model", "search_model", "task_models", "base_url", "api_format",
+    "models": ("Подключение (Anthropic, OctavApi, шлюз) и бюджет", ["provider", "provider_model", "model", "style_model", "search_model", "task_models", "base_url", "api_format",
                                                   "proxy", "reseller", "prices", "budget"]),
     "format": ("Оформление по ГОСТ", ["format"]),
     "persona": ("Персонализация и настройки кода", ["persona", "code"]),
@@ -285,7 +408,7 @@ def config_export(body: dict):
 @app.post("/api/config/inspect")
 async def config_inspect(file: UploadFile = File(...)):
     try:
-        data = json.loads((await file.read()).decode("utf-8-sig"))
+        data = json.loads((await read_limited(file, "json")).decode("utf-8-sig"))
         assert data.get("app") == "Учебный писатель" and isinstance(data.get("parts"), dict)
     except Exception:  # noqa: BLE001
         raise HTTPException(400, "Это не файл настроек «Учебного писателя»")

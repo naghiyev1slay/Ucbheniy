@@ -418,3 +418,76 @@ def format_from_sample(data: bytes):
     if not fonts and not sizes:
         notes.append("Не нашлось абзацев основного текста: возможно, это скан или файл почти пустой")
     return {"format": out, "notes": notes, "paragraphs": sum(sizes.values())}
+
+
+# ---------- LAB-01, LAB-02: принятая лаба как образец ----------
+def sample_structure(data: bytes):
+    """Заголовки разделов из образца (без титульника): «Цель работы», «Ход работы», «Вывод». Содержание не берётся."""
+    d = Document(io.BytesIO(data))
+    start = _first_page_end(d) + 1
+    out = []
+    for p in d.paragraphs[start:]:
+        t = re.sub(r"\s+", " ", p.text).strip().rstrip(":.")
+        if not t or len(t) > 70:
+            continue
+        bold = p.runs and all((r.bold or (r.style and r.style.font.bold)) for r in p.runs if r.text.strip())
+        if _is_heading(p) or (bold and len(t) < 50 and not re.match(r"^(Рисунок|Рис\.|Таблица|Листинг)\b", t)):
+            if t not in out:
+                out.append(t)
+    return out[:20]
+
+
+def title_template(data: bytes):
+    """Титульный лист образца отдельным docx (всё до первого разрыва страницы) и его строки для показа.
+    Возвращает (bytes или None, [строки])."""
+    d = Document(io.BytesIO(data))
+    end = _first_page_end(d)
+    if end < 0:
+        return None, []
+    body = d.element.body
+    paras = d.paragraphs
+    keep_last = paras[end]._p
+    lines = [p.text.strip() for p in paras[: end + 1] if p.text.strip()]
+    started_drop = False
+    for el in list(body.iterchildren()):
+        if el.tag.endswith("}sectPr"):
+            continue
+        if started_drop:
+            body.remove(el)
+        elif el is keep_last:
+            started_drop = True
+    # разрыв страницы в конце титульника убираем: его поставит сборка отчёта
+    for br in keep_last.xpath(".//w:br[@w:type='page']"):
+        br.getparent().remove(br)
+    out = io.BytesIO()
+    d.save(out)
+    return out.getvalue(), lines
+
+
+def fill_title(doc, values):
+    """Подстановка данных новой лабы в титульник из образца: номер работы, тема, вариант, год, студент, группа.
+    Меняются только абзацы, где нашлось старое значение; оформление абзаца сохраняется."""
+    rules = []
+    if values.get("number"):
+        rules.append((r"(лабораторн\w*\s+работ\w*\s*№\s*)\d+[\w.-]*", r"\g<1>" + str(values["number"])))
+        rules.append((r"(^|\s)(№\s*)\d+(\s*$)", r"\g<1>\g<2>" + str(values["number"]) + r"\g<3>"))
+    if values.get("title"):
+        rules.append((r"(тем[аеуы]\s*:?\s*)[«\"][^»\"]{2,200}[»\"]", r"\g<1>«" + values["title"].replace("\\", "") + "»"))
+    if values.get("variant"):
+        rules.append((r"(Вариант\s*№?\s*)\d+", r"\g<1>" + str(values["variant"])))
+    if values.get("year"):
+        rules.append((r"\b20\d\d\b(?=\s*(г\.?)?\s*$)", str(values["year"])))
+    if values.get("discipline"):
+        rules.append((r"(дисциплин\w*\s*:?\s*)[«\"][^»\"]{2,200}[»\"]", r"\g<1>«" + values["discipline"] + "»"))
+    changed = 0
+    for p in doc.paragraphs:
+        t = p.text
+        new = t
+        for rx, rep in rules:
+            new = re.sub(rx, rep, new, flags=re.I | re.M)
+        if new != t and p.runs:
+            p.runs[0].text = new
+            for r in p.runs[1:]:
+                r.text = ""
+            changed += 1
+    return changed

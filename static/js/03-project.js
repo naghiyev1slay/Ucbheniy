@@ -23,6 +23,7 @@ function diffDoc(cur, snap, subkeys) {
 }
 async function saveNow() {
   clearTimeout(saveTimer);
+  await saveBg();
   if (!S.P) return;
   const P = S.P, body = diffDoc(P, S.Psnap && S.Psnap.id === P.id ? S.Psnap : null, ['sections', 'extras']);
   if (!Object.keys(body).length) { setSaved('ok'); return; }
@@ -43,7 +44,8 @@ const leaves = () => S.parsed.items.filter(i => i.leaf);
 const doneCount = () => leaves().filter(i => (S.P.sections[i.heading] || '').trim()).length;
 
 async function openProject(id, tab) {
-  if (!S.P || S.P.id !== id) { await saveNow(); S.P = await api.get('/api/projects/' + id); S.Psnap = snapOf(S.P); S.cur = null; S.lastExport = null; }
+  if (S.bg && S.bg.kind === 'p' && S.bg.doc.id === id && S.P !== S.bg.doc) { await saveNow(); S.P = S.bg.doc; S.Psnap = S.bg.snap; S.cur = S.running || S.cur; }
+  else if (!S.P || S.P.id !== id) { await saveNow(); S.P = await api.get('/api/projects/' + id); S.Psnap = snapOf(S.P); S.cur = null; S.lastExport = null; }
   if (S.pendingCur) { S.cur = S.pendingCur; S.pendingCur = null; }
   await parsePlan();
   S.tab = tab;
@@ -297,25 +299,29 @@ function updateTocItem(h) {
   $('.st', el).className = 'st ' + (S.running === h ? 'run' : t ? 'done' : '');
   $('.w', el).textContent = S.running === h ? 'пишу…' : t ? fmt(words(t)) : '';
 }
-async function writeSection(h, fromAll = false) {
-  const P = S.P;
+async function writeSection(h, fromAll = false, P = S.P, kindOf = it_kind) {
   await saveNow();
   S.running = h; if (!fromAll) S.busy = 'one';
   S.abort = new AbortController();
-  if (S.cur === h) renderEditor(); updateTocItem(h); renderProgress();
+  if (S.P === P) { if (S.cur === h) renderEditor(); updateTocItem(h); renderProgress(); }
   const old = P.sections[h] || '';
   snap('project', P.id, 'sections:' + h, old, 'до перегенерации');
   try {
-    const real = it_kind(h) === 'sources' && P.options && P.options.real_sources && S.settings && S.settings.api_format !== 'openai';
+    const real = kindOf(h) === 'sources' && P.options && P.options.real_sources && S.settings && S.settings.api_format !== 'openai';
     const txt = await streamPost(real ? '/api/stream/sources_search' : '/api/stream/section',
       { project_id: P.id, heading: h, wishes: P.section_wishes[h] || '', style_after: S.styleAfter },
       t => {
-        if (S.cur === h && $('#ed-body')) { const b = $('#ed-body'); const atEnd = b.scrollTop + b.clientHeight >= b.scrollHeight - 40; b.value = t; if (atEnd) b.scrollTop = b.scrollHeight; updateEdStats(); }
+        if (S.cur === h && S.P === P && $('#ed-body')) { const b = $('#ed-body'); const atEnd = b.scrollTop + b.clientHeight >= b.scrollHeight - 40; b.value = t; if (atEnd) b.scrollTop = b.scrollHeight; updateEdStats(); }
         partialSave(P.id, h, t);  // окно закроют посреди генерации, а оплаченный текст останется
       },
       S.abort.signal);
     partialSave.cancel();
-    P.sections[h] = await cleanText(cleanSection(txt, h), ['sources', 'defs'].includes(it_kind(h)));
+    P.sections[h] = await cleanText(cleanSection(txt, h), ['sources', 'defs'].includes(kindOf(h)));
+    if (kindOf(h) === 'sources') {  // SRC-01: список сразу сверяется с каталогами в фоне, итог виден в Центре качества
+      saveNow().then(() => api.post(`/api/projects/${P.id}/sources_verify`, {})).then(v => {
+        if (v.counts.missing) toast(`Список литературы: не найдено в каталогах ${v.counts.missing} из ${v.items.length}. Открой «Ссылки», чтобы посмотреть.`, 'warn', 8000);
+      }).catch(() => {});
+    }
     await saveNow();
     return true;
   } catch (e) {
@@ -326,8 +332,8 @@ async function writeSection(h, fromAll = false) {
     return false;
   } finally {
     S.running = null; if (!fromAll) { S.busy = null; S.abort = null; }
-    if ($('#editor')) { if (S.cur === h) renderEditor(); renderToc(); }
-    updateSteps(); refreshFoot();
+    if (S.P === P) { if ($('#editor')) { if (S.cur === h) renderEditor(); renderToc(); } updateSteps(); }
+    refreshFoot();
   }
 }
 const it_kind = h => (leaves().find(i => i.heading === h) || {}).kind;
@@ -355,20 +361,25 @@ async function writeAll() {
   S.follow = S.follow !== false;
   renderProgress(); if ($('#editor')) renderEditor();
   let n = 0;
-  const pid = S.P.id;
+  // своя работа и свой план: если уйти на другую страницу, раздел за разделом пишется дальше в фоне
+  const P = S.P, plan = S.parsed;
+  const here = () => S.P === P;
+  const kinds = h => ((here() ? S.parsed : plan).items.find(i => i.heading === h) || {}).kind;
+  const pending = () => (here() ? S.parsed : plan).order.find(h => isUnfinished(P.sections[h]) && !S.skip.has(h) && !S.failed.has(h));
   while (true) {
-    if (S.stopAll || S.stopAfter || !S.P || S.P.id !== pid) break;
-    const h = nextPending();  // очередь пересчитывается каждый раз: правки плана и пропуски применяются сразу
+    if (S.stopAll || S.stopAfter) break;
+    const h = pending();  // очередь пересчитывается каждый раз: правки плана и пропуски применяются сразу
     if (!h) break;
-    if ($('#editor') && S.follow) { S.cur = h; renderToc(); renderEditor(); } else renderToc();
-    const ok = await writeSection(h, true);
+    if (here()) { if ($('#editor') && S.follow) { S.cur = h; renderToc(); renderEditor(); } else renderToc(); }
+    const ok = await writeSection(h, true, P, kinds);
     if (!ok) { if (S.stopAll) break; S.failed.add(h); continue; }
     n++;
   }
-  const finished = S.P && doneCount() === leaves().length;
+  const all = plan.items.filter(i => i.leaf), finished = all.every(i => (P.sections[i.heading] || '').trim() && !isUnfinished(P.sections[i.heading]));
+  await saveNow();
   S.busy = null; S.abort = null;
-  if ($('#editor')) { renderToc(); renderEditor(); }
-  if (finished) { toast('Работа написана целиком. Проверь разделы и переходи к оформлению.', 'ok', 6000); notifyDone('Работа написана', `«${S.P.topic}»: все разделы готовы`, true); }
+  if (here() && $('#editor')) { renderToc(); renderEditor(); }
+  if (finished) { toast(`«${P.topic}»: работа написана целиком. Проверь разделы и переходи к оформлению.`, 'ok', 6000); notifyDone('Работа написана', `«${P.topic}»: все разделы готовы`, true); }
   else if (S.stopAll || S.stopAfter) toast(`Остановлено. Написано разделов: ${n}`, '');
   else if (S.failed.size) toast(`Готово, но ${S.failed.size} ${plural(S.failed.size, 'раздел', 'раздела', 'разделов')} не удалось написать. Нажми «Дописать остальное».`, 'warn', 7000);
 }
@@ -449,8 +460,8 @@ function tabExport() {
     </div></div>
     ${extrasCard()}
     ${figuresCard('project')}
-    <div class="grid g2" style="margin-top:18px;align-items:start">${checklistCard()}${remarksCard('project')}</div>
-    <div class="grid g2" style="margin-top:18px;align-items:start">${defsCard()}${trainerCard('project')}</div>
+    <div class="grid g2 pair" style="margin-top:18px">${checklistCard()}${remarksCard('project')}</div>
+    <div class="grid g2 pair" style="margin-top:18px">${defsCard()}${trainerCard('project')}</div>
     <div style="margin-top:18px">${plagCard()}</div>`;
   bindZip('project'); bindRemarks('project'); bindDefs(); bindTrainer('project'); bindFigures('project'); bindChecklist(); bindPlag();
   $('[data-mq-open2]').onclick = async () => { await saveNow(); maxQualityModal(P.id); };

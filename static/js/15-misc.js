@@ -12,7 +12,7 @@ async function renderUpdate() {
     const b = $('#up-btn'); b.disabled = true; b.innerHTML = '<span class="spin"></span>Обновляю...';
     try {
       const r = await api.upload('/api/update', f);
-      $('#up-res').innerHTML = `<div class="note" style="margin-top:12px;background:var(--ok-soft);color:var(--ok)">Обновлено до версии ${esc(r.version)}, файлов: ${r.files}. ${esc(r.pip)} <b>Закрой и снова открой приложение</b>, чтобы изменения заработали.</div>`;
+      $('#up-res').innerHTML = `<div class="note" style="margin-top:12px;background:var(--ok-soft);color:var(--ok)">Обновлено до версии ${esc(r.version)}, файлов: ${r.files}. ${esc(r.pip)} ${r.warning ? `<span style="color:var(--warn)">${esc(r.warning)}</span> ` : ''}<b>Закрой и снова открой приложение</b>, чтобы изменения заработали.</div>`;
     } catch (er) { toast(esc(er.message), 'err', 7000); }
     finally { b.disabled = false; b.innerHTML = ic('upload') + 'Обновить из архива'; e.target.value = ''; }
   };
@@ -146,7 +146,7 @@ function lookCard() {
       <div class="seg" style="width:260px"><label><input type="radio" name="lk-theme" value="light" ${d.theme !== 'dark' ? 'checked' : ''}>Светлая</label><label><input type="radio" name="lk-theme" value="dark" ${d.theme === 'dark' ? 'checked' : ''}>Тёмная</label></div>
       <label class="switch"><input type="checkbox" id="lk-glass" ${d.glass ? 'checked' : ''}><i></i>Liquid Glass</label></div>
     <div class="row wrap" style="gap:18px;margin-top:14px"><span class="small muted" style="width:120px">Размер интерфейса</span>
-      <div class="seg" style="width:340px">${[0.9, 1, 1.1, 1.25].map(z => `<label><input type="radio" name="lk-zoom" value="${z}" ${Math.abs((parseFloat(d.zoom) || 1) - z) < .01 ? 'checked' : ''}>${Math.round(z * 100)}%</label>`).join('')}</div>
+      <div class="seg zoom-seg">${ZOOMS.map(z => `<label><input type="radio" name="lk-zoom" value="${z}" ${Math.abs((parseFloat(d.zoom) || 1) - z) < .01 ? 'checked' : ''}>${Math.round(z * 100)}%</label>`).join('')}</div>
       <label class="switch"><input type="checkbox" id="lk-compact" ${d.compact ? 'checked' : ''}><i></i>Компактный режим</label></div></div>`;
 }
 function bindLook() {
@@ -163,6 +163,22 @@ function bindLook() {
 
 
 // ---------- размер интерфейса ----------
+// от 50 до 125%: на ноутбуке с маленьким экраном интерфейс в 100% бывает слишком крупным
+const ZOOMS = [0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.25];
+// Ctrl и минус, Ctrl и плюс, Ctrl и 0: меньше, больше, как было
+document.addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const cur = parseFloat(document.documentElement.dataset.zoom) || 1;
+  let i = ZOOMS.findIndex(z => Math.abs(z - cur) < .01); if (i < 0) i = ZOOMS.indexOf(1);
+  let next = null;
+  if (e.key === '-' || e.key === '_') next = ZOOMS[Math.max(0, i - 1)];
+  else if (e.key === '=' || e.key === '+') next = ZOOMS[Math.min(ZOOMS.length - 1, i + 1)];
+  else if (e.key === '0') next = 1;
+  if (next == null) return;
+  e.preventDefault(); applyZoom(next);
+  $$('input[name="lk-zoom"]').forEach(x => { x.checked = Math.abs(parseFloat(x.value) - next) < .01; });
+  toast(`Размер интерфейса: ${Math.round(next * 100)}%`, '', 1200);
+});
 function applyZoom(z) {
   const r = document.documentElement;
   if (!z || z === 1) { r.style.zoom = ''; r.style.removeProperty('--zoom'); delete r.dataset.zoom; }
@@ -217,7 +233,7 @@ function renderNotify(s) {
 }
 
 // ---------- перенос настроек ----------
-const TRANSFER_PARTS = [['profile', 'Профиль студента и требования вуза'], ['models', 'Модели, адрес API, шлюз и бюджет'], ['format', 'Оформление по ГОСТ'],
+const TRANSFER_PARTS = [['profile', 'Профиль студента и требования вуза'], ['models', 'Подключение (Anthropic, OctavApi, шлюз) и бюджет'], ['format', 'Оформление по ГОСТ'],
   ['filter', 'Стоп-слова и правила стиля'], ['style', 'Мой стиль'], ['memory', 'Мышечная память'], ['prompts', 'Промпты'],
   ['look', 'Внешний вид'], ['notify', 'Уведомления и резервные копии'], ['key', 'API-ключ']];
 function lookState() { const d = document.documentElement.dataset; return { theme: d.theme || 'light', glass: !!d.glass, zoom: parseFloat(d.zoom) || 1, compact: !!d.compact }; }

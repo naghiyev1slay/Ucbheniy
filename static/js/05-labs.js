@@ -39,6 +39,7 @@ let labTimer = null;
 function labSave() { setSaved('saving'); clearTimeout(labTimer); labTimer = setTimeout(labSaveNow, 600); }
 async function labSaveNow() {
   clearTimeout(labTimer);
+  await saveBg();
   if (!S.L) return;
   const L = S.L, body = diffDoc(L, S.Lsnap && S.Lsnap.id === L.id ? S.Lsnap : null, []);
   if (!Object.keys(body).length) { setSaved('ok'); return; }
@@ -48,7 +49,8 @@ async function labSaveNow() {
 const labTitle = L => L.name || (L.number ? `ЛР ${L.number}` : 'Лабораторная') + (L.title ? `. ${L.title}` : '');
 
 async function openLab(id, tab) {
-  if (!S.L || S.L.id !== id) { await labSaveNow(); S.L = await api.get('/api/labs/' + id); S.Lsnap = snapOf(S.L); S.curFile = 0; S.labExport = null; }
+  if (S.bg && S.bg.kind === 'l' && S.bg.doc.id === id && S.L !== S.bg.doc) { await labSaveNow(); S.L = S.bg.doc; S.Lsnap = S.bg.snap; }
+  else if (!S.L || S.L.id !== id) { await labSaveNow(); S.L = await api.get('/api/labs/' + id); S.Lsnap = snapOf(S.L); S.curFile = 0; S.labExport = null; }
   S.P = null; S.ltab = tab;
   const L = S.L;
   main().innerHTML = `<div class="page wide">
@@ -82,7 +84,7 @@ function labTask() {
     <label class="f"><span>Язык и технологии</span><input class="in" data-bind="language" list="langs" value="${esc(L.language)}" placeholder="Python, C++, Assembler..."><datalist id="langs">${LANGS.map(x => `<option>${x}</option>`).join('')}</datalist></label>
     <label class="f" style="grid-column:1/-1"><span>Тема лабораторной <em>необязательно</em></span><input class="in" data-bind="title" value="${esc(L.title)}" placeholder="Например: Обработка одномерных массивов"></label>
   </div></div>
-  <div class="grid g2" style="align-items:start;margin-top:18px">
+  <div class="grid g2 pair" style="margin-top:18px">
     <div class="card"><div class="card-h"><div><h2>Задание</h2><p>Вставь текст задания своего варианта. Можно оставить пустым, если задание есть в методичке.</p></div></div>
       <textarea class="ta" data-bind="task" style="min-height:260px" placeholder="Например: Дан массив из N целых чисел. Найти сумму элементов, расположенных между первым и последним отрицательными...">${esc(L.task)}</textarea>
       <div class="row" style="margin-top:10px"><button class="btn sm" data-ocr="task">📷 Из фото</button><span class="small muted">фото задания, страницы методички или доски, можно несколько</span></div></div>
@@ -93,8 +95,10 @@ function labTask() {
       <div class="row" style="margin-top:12px"><button class="btn sm" data-act="mat-search">${ic('globe', 15)}Найти методичку в интернете</button><span class="small muted">по вузу, дисциплине и номеру ЛР</span></div>
       <div id="mat-search"></div></div>
   </div>
+  <div class="card" id="lab-sample"></div>
   <div class="card"><div class="card-h"><div><h2>Что нужно получить</h2><p>Отметь, что требует преподаватель.</p></div></div>
-    <div class="grid g4" style="gap:14px">${LAB_OPTS.map(([k, t]) => `<label class="switch"><input type="checkbox" data-bind="options.${k}" ${L.options[k] ? 'checked' : ''}><i></i>${t}</label>`).join('')}</div></div>
+    <div class="grid g4" style="gap:14px">${LAB_OPTS.map(([k, t]) => `<label class="switch"><input type="checkbox" data-bind="options.${k}" ${L.options[k] ? 'checked' : ''}><i></i>${t}</label>`).join('')}</div>
+    ${commentBox(L.options)}</div>
   <div class="card"><div class="card-h"><div><h2>Твои пожелания</h2><p>Учитываются и в коде, и в отчёте.</p></div></div>
     <div class="grid g2">
       <label class="f"><span>К решению</span><textarea class="ta" rows="4" data-bind="wishes" placeholder="Например: без сторонних библиотек, ввод с клавиатуры, вывод в консоль. Код попроще, как у второкурсника.">${esc(L.wishes)}</textarea></label>
@@ -103,6 +107,8 @@ function labTask() {
   renderMats();
   const est = debounce(async () => { await labSaveNow(); try { const r = await api.post('/api/estimate', { kind: 'lab', id: L.id }); $('#lab-est').textContent = 'Код, отчёт и объяснение: ' + estLabel(r); } catch {} }, 900);
   est();
+  bindCommentBox(root, L.options);
+  drawLabSample(L);
   bindFields(root, L, () => { labSave(); est(); });
   const inp = $('#mat-file');
   const take = async files => {
@@ -440,7 +446,7 @@ function labReport() {
     finally { b.disabled = false; b.innerHTML = ic('download') + 'Сохранить ' + (needReport ? 'код и отчёт' : 'файлы кода'); }
   };
   root.addEventListener('click', openHandler);
-  root.insertAdjacentHTML('beforeend', `${needReport ? figuresCard('lab') : ''}<div class="grid g2" style="margin-top:18px;align-items:start">${remarksCard('lab')}${trainerCard('lab')}</div>`);
+  root.insertAdjacentHTML('beforeend', `${needReport ? figuresCard('lab') : ''}<div class="grid g2 pair" style="margin-top:18px">${remarksCard('lab')}${trainerCard('lab')}</div>`);
   bindZip('lab'); bindRemarks('lab'); bindTrainer('lab'); if (needReport) bindFigures('lab');
   root.addEventListener('click', async e => { const b = e.target.closest('[data-shrm]'); if (!b) return; L.shots.splice(+b.dataset.shrm, 1); await labSaveNow(); labReport(); });
 }
@@ -485,4 +491,48 @@ function labRes(r) {
       ${r.report ? `<button class="btn sm" data-openpath="${esc(r.report)}">${ic('open', 15)}Открыть отчёт</button>
       <a class="btn sm" href="/api/download?name=${encodeURIComponent(r.rel + '/' + r.report_name)}" download>${ic('download', 15)}Скачать отчёт</a>
       <button class="btn sm" data-pdf="${esc(r.rel + '/' + r.report_name)}">${ic('file', 15)}PDF</button>` : ''}</div><div data-pdf-res></div>`;
+}
+
+
+// ---------- LAB-01, LAB-02: принятая преподавателем работа как образец ----------
+function drawLabSample(L) {
+  const box = $('#lab-sample'); if (!box) return;
+  const S2 = L.sample, F = (S2 || {}).format || {};
+  const num = (k, label, step = 0.5) => `<label class="f"><span>${label}</span><input class="in" type="number" step="${step}" data-smf="${k}" value="${esc(F[k] ?? '')}"></label>`;
+  box.innerHTML = `<div class="card-h"><div><h2>📎 Образец принятой работы</h2><p>Загрузи отчёт, который преподаватель уже принял (.docx). Приложение возьмёт из него оформление, порядок разделов и титульный лист, а содержание напишет своё.</p></div>
+      ${S2 ? `<button class="btn sm ghost danger" data-smp="del">${ic('trash', 14)}Убрать</button>` : ''}</div>
+    ${S2 ? `<div class="small muted" style="margin-bottom:10px">Файл: <b>${esc(S2.name)}</b>${(S2.notes || []).map(n => ' · ' + esc(n)).join('')}</div>
+      <label class="switch"><input type="checkbox" data-smu="use_format" ${S2.use_format ? 'checked' : ''}><i></i>Оформление как в образце</label>
+      <div class="grid g4" style="gap:10px;margin:10px 0 14px">
+        <label class="f"><span>Шрифт</span><input class="in" data-smf="font" value="${esc(F.font || '')}"></label>${num('size', 'Кегль')}${num('spacing', 'Интервал', 0.05)}${num('indent', 'Отступ, см', 0.05)}
+        ${num('left', 'Поле слева, мм', 1)}${num('right', 'Справа, мм', 1)}${num('top', 'Сверху, мм', 1)}${num('bottom', 'Снизу, мм', 1)}</div>
+      <label class="switch"><input type="checkbox" data-smu="use_structure" ${S2.use_structure ? 'checked' : ''} ${(S2.structure || []).length ? '' : 'disabled'}><i></i>Разделы отчёта как в образце</label>
+      <div class="small muted" style="margin:4px 0 12px 46px">${(S2.structure || []).length ? S2.structure.map(esc).join(' · ') : 'заголовков разделов в образце не нашлось'}</div>
+      <label class="switch"><input type="checkbox" data-smu="use_title" ${S2.use_title ? 'checked' : ''} ${S2.has_title ? '' : 'disabled'}><i></i>Титульный лист из образца</label>
+      <div class="small muted" style="margin:4px 0 0 46px">${S2.has_title ? 'Номер работы, тема, вариант и год подставятся новые. Строки титульника: ' + (S2.title_lines || []).slice(0, 8).map(esc).join(' / ') : 'титульник в образце не найден: будет стандартный'}</div>
+      <div class="row" style="gap:8px;margin-top:14px"><button class="btn sm" data-smp="pick">${ic('upload', 14)}Заменить образец</button>
+        ${L.discipline ? `<button class="btn sm ghost" data-smp="share">Использовать для всех лаб «${esc(L.discipline)}»</button>` : ''}</div>`
+    : `<div class="drop" data-smp="pick">${ic('upload', 22)}<div style="margin-top:6px"><b>Выбери принятую работу</b> (.docx)</div><div class="small muted">Без образца используется оформление из «Настроек» и стандартный титульник</div></div>`}
+    <input type="file" id="smp-file" accept=".docx" hidden>`;
+  box.onclick = async e => {
+    const a = e.target.closest('[data-smp]'); if (!a) return;
+    if (a.dataset.smp === 'pick') $('#smp-file', box).click();
+    if (a.dataset.smp === 'del' && await confirmBox('Убрать образец?', 'Отчёт будет оформлен по «Настройкам» со стандартным титульником.', 'Убрать', true)) {
+      await api.del(`/api/labs/${L.id}/sample`); delete L.sample; S.Lsnap = snapOf(L); drawLabSample(L); }
+    if (a.dataset.smp === 'share') { await labSaveNow(); const r = await api.post(`/api/labs/${L.id}/sample/share`, {}); toast(`Образец применён к лабам: ${r.labs}`, 'ok', 3000); }
+  };
+  box.onchange = async e => {
+    if (e.target.id === 'smp-file' && e.target.files[0]) {
+      try { L.sample = await api.upload(`/api/labs/${L.id}/sample`, e.target.files[0]); S.Lsnap = snapOf(L); drawLabSample(L);
+        toast('Образец разобран: проверь параметры', 'ok', 3000); } catch (er) { toast(er.message, 'err', 7000); }
+      return;
+    }
+    const u = e.target.dataset.smu; if (u) { L.sample[u] = e.target.checked; labSave(); }
+  };
+  box.oninput = e => {
+    const k = e.target.dataset.smf; if (!k) return;
+    L.sample.format = L.sample.format || {};
+    L.sample.format[k] = k === 'font' ? e.target.value : (e.target.value === '' ? undefined : +e.target.value);
+    labSave();
+  };
 }

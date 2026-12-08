@@ -84,13 +84,20 @@ async function showRun(r) {
     ${r.gui && !r.window ? `<div class="small muted" style="margin-top:6px">${esc(r.stderr || 'Окно снять не получилось.')} Можно снять вручную: Win+Shift+S.</div>` : ''}
     <img src="/api/shots/${esc(r.shot)}" style="width:100%;margin-top:8px;border-radius:8px;border:1px solid var(--line);cursor:zoom-in" onclick="window.open(this.src)">
     ${plots.map(p => `<img src="/api/shots/${esc(p)}" style="width:100%;margin-top:8px;border-radius:8px;border:1px solid var(--line);background:#fff">`).join('')}
-    ${r.ok && isLab && S.L.options.report ? `<button class="btn sm" id="run-shot" style="margin-top:8px;width:100%">${ic('download', 14)}В отчёт как рисунок${plots.length ? ` (+ графики: ${plots.length})` : ''}</button>` : ''}
+    ${r.ok && isLab && S.L.options.report ? (r.auto_added ? `<div class="note" style="margin-top:8px;display:flex;gap:8px;align-items:center">${ic('check', 15)}<span style="flex:1">Снимок${plots.length ? ` и графики (${plots.length})` : ''} сами встанут в отчёт: вместо заглушек «[Рисунок N…]» или в «Результаты». Следующий удачный запуск их заменит.</span><button class="btn sm ghost" id="run-unshot">Не вставлять</button></div>`
+      : `<button class="btn sm" id="run-shot" style="margin-top:8px;width:100%">${ic('download', 14)}В отчёт как рисунок${plots.length ? ` (+ графики: ${plots.length})` : ''}</button>`) : ''}
     ${slots.length ? `<div class="row" style="gap:6px;margin-top:8px"><select class="in" id="run-slot" style="flex:1;min-width:0">${slots.map(it => `<option value="${esc(it.key)}" data-line="${esc(it.line)}">${it.figure ? '✓ ' : ''}${esc(it.line.slice(0, 70))}</option>`).join('')}</select>
       <button class="btn sm" id="run-attach">Вставить вместо заглушки</button></div>` : ''}</div>`;
   const b = $('#run-shot');
   if (b) b.onclick = async () => {
     S.L.shots = (S.L.shots || []).concat({ file: r.shot, caption: r.window ? 'Окно программы' : 'Результат работы программы' }, ...plots.map((p, i) => ({ file: p, caption: plots.length > 1 ? `График ${i + 1}` : 'График, построенный программой' })));
     await labSaveNow(); b.disabled = true; b.textContent = 'Добавлено в отчёт';
+  };
+  const un = $('#run-unshot');
+  if (un) un.onclick = async () => {
+    const fresh = await api.get('/api/labs/' + S.L.id);
+    S.L.shots = (fresh.shots || []).filter(s => !s.auto); S.L.options.auto_shots = false; await labSaveNow();
+    un.closest('.note').innerHTML = 'Автоснимки убраны. Чтобы снова вставлять сами, включи «Снимки запуска в отчёт сами» в задании.';
   };
   const at = $('#run-attach');
   if (at) at.onclick = async () => {

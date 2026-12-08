@@ -5,7 +5,11 @@ function renderRewrite() {
   S.P = null;
   const R = S.rw;
   main().innerHTML = `<div class="page wide">
-    <h1>Переписать текст</h1><p class="sub">Вставь свой текст или текст от нейросети: приложение уберёт штампы, канцелярит и тире, сохранив смысл.</p>
+    <h1>Переписать или перевести текст</h1><p class="sub">Вставь свой текст или текст от нейросети: приложение уберёт штампы, канцелярит и тире, сохранив смысл.</p>
+    <div class="row wrap" style="gap:12px;margin-bottom:14px">
+      <div class="seg" id="rw-mode"><label><input type="radio" name="rwm" value="rewrite" ${R.mode !== 'translate' ? 'checked' : ''}>Переписать</label><label><input type="radio" name="rwm" value="translate" ${R.mode === 'translate' ? 'checked' : ''}>Перевести с английского</label></div>
+      <select class="in" id="rw-sm" style="width:auto"><option value="academic" ${R.style_mode !== 'live' ? 'selected' : ''}>Научный стиль</option><option value="live" ${R.style_mode === 'live' ? 'selected' : ''}>Живой стиль (инфостиль)</option></select>
+      <span class="small muted" id="rw-skm"></span></div>
     <div class="card" style="margin-bottom:18px"><div class="grid g2">
       <label class="f"><span>Пожелания к переписыванию</span><input class="in" id="rw-w" value="${esc(R.wishes)}" placeholder="Например: сделай проще и короче на треть"></label>
       <label class="f"><span>Пожелания к стилю</span><input class="in" id="rw-s" value="${esc(R.style || '')}" placeholder="Например: как пишет студент второго курса, без пафоса"></label></div></div>
@@ -33,6 +37,13 @@ function renderRewrite() {
   stat();
   src.oninput = () => { R.src = src.value; stat(); };
   out.oninput = () => { R.out = out.value; stat(); };
+  const goLabel = () => R.mode === 'translate' ? 'Перевести' : 'Переписать';
+  const setMode = () => { $('#rw-go').innerHTML = ic('wand') + goLabel(); src.placeholder = R.mode === 'translate' ? 'Вставь английский текст: статью, документацию, источник' : 'Вставь текст сюда'; };
+  setMode();
+  $('#rw-mode').onchange = e => { R.mode = e.target.value; setMode(); };
+  $('#rw-sm').onchange = e => { R.style_mode = e.target.value; };
+  api.get('/api/skillmat').then(r => { const have = r.items.filter(i => i.have).map(i => i.id);
+    $('#rw-skm').textContent = have.length ? `Подключены материалы: ${have.join(', ')}` : 'Подробные материалы для редактуры и перевода можно подтянуть в «Настройки» → «Вид и текст»'; }).catch(() => {});
   $('#rw-w').oninput = e => R.wishes = e.target.value;
   $('#rw-s').oninput = e => R.style = e.target.value;
   $('#rw-up').onclick = () => $('#rw-file').click();
@@ -48,11 +59,11 @@ function renderRewrite() {
     S.busy = 'rw'; S.abort = new AbortController();
     b.className = 'btn stop big'; b.innerHTML = ic('stop') + 'Остановить';
     try {
-      R.out = await streamPost('/api/stream/rewrite', { text: src.value, wishes: R.wishes, style_wishes: R.style || '' },
+      R.out = await streamPost(R.mode === 'translate' ? '/api/stream/translate' : '/api/stream/rewrite', { text: src.value, wishes: R.wishes, style_wishes: R.style || '', style_mode: R.style_mode || 'academic' },
         t => { out.value = t; out.scrollTop = out.scrollHeight; }, S.abort.signal);
       R.out = await cleanText(R.out); out.value = R.out; stat(); toast('Готово', 'ok', 2000);
     } catch (e) { if (e.name !== 'AbortError') toast(esc(e.message), 'err', 7000); }
-    finally { S.busy = null; S.abort = null; b.className = 'btn primary big'; b.innerHTML = ic('wand') + 'Переписать'; refreshFoot(); }
+    finally { S.busy = null; S.abort = null; b.className = 'btn primary big'; b.innerHTML = ic('wand') + goLabel(); refreshFoot(); }
   };
   $('#rw-copy').onclick = () => navigator.clipboard.writeText(out.value).then(() => toast('Скопировано', 'ok', 1800));
   $('#rw-doc').onclick = async () => {

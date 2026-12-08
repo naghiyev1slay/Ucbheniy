@@ -7,6 +7,9 @@ def tok(text):
     return max(1, int(len(text or "") / 3.0))  # русский текст: примерно 3 символа на токен
 
 
+import hashlib  # noqa: E402
+
+
 def estimate_calls(calls, model_kind="model", searches=0):
     """calls: [(система, промпт, выход_токенов[, задача])]. Модель берётся по задаче, как при настоящей генерации.
     Кэш системного промпта живёт 5 минут: считаем его только для запросов, идущих подряд одной серией."""
@@ -20,11 +23,12 @@ def estimate_calls(calls, model_kind="model", searches=0):
     for c in calls:
         system, prompt, o = c[0], c[1], c[2]
         task = c[3] if len(c) > 3 else ""
-        model = (s["task_models"].get(task) if task else "") or s[model_kind]
+        model = route_model(s, task)[0] or (s["task_models"].get(task) if task else "") or s[model_kind]
         models.add(model)
         st, pt = tok(system), tok(prompt)
         inp = cr = cw = 0
-        key = (hash(system[:2000]), model)
+        # весь промпт целиком: разные промпты с одинаковым началом кэшируются по отдельности (P3-15 аудита)
+        key = (hashlib.sha256(system.encode("utf-8", "ignore")).hexdigest(), model, cache_ok)
         if cache_ok and st > 1024:
             if key in seen:
                 cr = st
@@ -70,6 +74,26 @@ def project_calls(p, headings=None, review=False):
             calls.append((system, "x" * (o * 3 + 1500), 250, "review"))
             calls.append((system, "x" * (o * 3 + 1500), int(o * 0.3), "text"))  # примерно треть разделов правится после проверки
     return calls
+
+
+@app.post("/api/estimate_pages")
+def estimate_pages(body: dict):
+    """Грубая оценка стоимости работы по объёму ещё до плана: для предупреждения о больших расходах (правка 8)."""
+    pages = safe_pages(body.get("pages") or 30)
+    kind = prompts.WORK_KINDS.get(body.get("work_type") or "", "course")
+    n = max(5, round(pages / 2.6))  # примерно столько разделов в плане
+    words = pages * CHARS_PER_PAGE / 7.2
+    system = "x" * (14000 if kind == "vkr" else 9000)
+    calls = [(system, "x" * 3000, 2500, "plan")]
+    for _ in range(n):
+        calls.append((system, "x" * 1800, int(words / n * 2.5), "text"))
+    if body.get("review") or kind == "vkr":  # у ВКР проверка разделов рекомендуется
+        for _ in range(n):
+            calls.append((system, "x" * int(words / n * 7.5), 250, "review"))
+    r = estimate_calls(calls)
+    r["pages"] = pages
+    r["level"] = "high" if pages >= 60 or r["cost"] >= 8 else "mid" if pages >= 35 or r["cost"] >= 3 else "low"
+    return r
 
 
 @app.post("/api/estimate")

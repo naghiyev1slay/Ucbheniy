@@ -1,4 +1,21 @@
 'use strict';
+// секрет этого запуска приложения: сервер принимает изменяющие запросы только с ним (защита от чужих сайтов)
+const UW_TOKEN = (document.querySelector('meta[name="uw-token"]') || {}).content || '';
+{
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = (input, init = {}) => {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (url.startsWith('/') || url.startsWith(location.origin)) {
+      const headers = new Headers(init.headers || (typeof input !== 'string' && input.headers) || {});
+      headers.set('X-UW-Token', UW_TOKEN);
+      // AI-01: ручная модель на время работы; заголовок ASCII, ID моделей латиницей
+      const mo = window.UW_MODEL || '';
+      if (mo && /^[\w.\-:/]+$/.test(mo)) headers.set('X-UW-Model', mo);
+      init = { ...init, headers };
+    }
+    return nativeFetch(input, init);
+  };
+}
 // Учебный писатель: 00-core. Все файлы делят одно глобальное пространство, порядок задан в index.html
 /* Учебный писатель: интерфейс */
 
@@ -84,11 +101,34 @@ async function handle(r) {
 const api = {
   get: u => fetch(u).then(handle),
   del: u => fetch(u, { method: 'DELETE' }).then(handle),
-  post: (u, b, signal) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Req-Id': cancelOnAbort(signal) }, body: JSON.stringify(b || {}), signal }).then(handle),
+  post: async (u, b, signal) => {
+    const send = body => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Req-Id': cancelOnAbort(signal) }, body: JSON.stringify(body || {}), signal });
+    let r = await send(b);
+    if (r.status === 428) {  // первый запуск кода: предупреждаем, что это не песочница
+      const j = await r.clone().json().catch(() => ({}));
+      const msg = String(j.detail || '').replace(/^RUN_ACK:\s*/, '');
+      if (!(await confirmBox('Запуск кода на этом компьютере', msg, 'Понимаю, запустить'))) throw new Error('Запуск отменён');
+      r = await send({ ...(b || {}), ack: true });
+    }
+    return handle(r);
+  },
   put: (u, b) => fetch(u, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) }).then(handle),
   patch: (u, b) => fetch(u, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) }).then(handle),
   upload: async (u, file) => {
-    const send = url => { const f = new FormData(); f.append('file', file); return fetch(url, { method: 'POST', body: f }); };
+    // большой файл отправляется с прогрессом (XHR умеет показывать, сколько уже ушло, fetch нет)
+    const send = url => {
+      const f = new FormData(); f.append('file', file);
+      if (!file || file.size < 5 * 1024 * 1024) return fetch(url, { method: 'POST', body: f });
+      return new Promise((res, rej) => {
+        const x = new XMLHttpRequest(), t = toast(`Загружаю «${file.name}»: 0%`, '', 600000), mb = (file.size / 1048576).toFixed(0);
+        x.open('POST', url); x.setRequestHeader('X-UW-Token', UW_TOKEN); x.responseType = 'blob';
+        x.upload.onprogress = e => { if (e.lengthComputable) t.firstChild.textContent = `Загружаю «${file.name}» (${mb} МБ): ${Math.round(e.loaded / e.total * 100)}%`; };
+        x.upload.onload = () => { t.firstChild.textContent = `«${file.name}» загружен, обрабатываю...`; };
+        x.onload = () => { t.remove(); res(new Response(x.response, { status: x.status, headers: { 'Content-Type': x.getResponseHeader('Content-Type') || 'application/json' } })); };
+        x.onerror = () => { t.remove(); rej(new Error('Связь с приложением прервалась во время загрузки')); };
+        x.send(f);
+      });
+    };
     const r = await send(u);
     if (r.status === 409) {  // скан PDF без текста: спрашиваем, читать ли его через Claude
       const j = await r.clone().json().catch(() => ({}));
@@ -112,6 +152,9 @@ function cancelOnAbort(signal) {
 }
 async function streamPost(url, body, onText, signal) {
   const rid = cancelOnAbort(signal);
+  const docKey = curDocKey();  // ушли на другую страницу: текст копится и сохраняется, но экран чужой работы не трогаем
+  const show = onText;
+  onText = t => { if (curDocKey() !== docKey) return; try { show(t); } catch (e) { console.warn('отрисовка', e); } };
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Req-Id': rid }, body: JSON.stringify(body), signal });
   if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || j.detail || ('Ошибка ' + r.status)); }
   const reader = r.body.getReader(), dec = new TextDecoder();
@@ -134,10 +177,43 @@ async function streamPost(url, body, onText, signal) {
   return acc;
 }
 
+// Уведомление всегда выводится как текст (P2-11 аудита): HTML внутри не исполняется. Строки, уже пропущенные через esc(),
+// сначала раскодируются обратно, поэтому старые вызовы toast(esc(...)) показывают текст без &lt; и &amp;.
+const unesc = s => String(s ?? '').replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[e]));
+// ---------- фоновая работа: генерация продолжается, когда уходишь со страницы ----------
+function curDocKey() { return S.P ? 'p:' + S.P.id : S.L ? 'l:' + S.L.id : S.D ? 'd:' + S.D.id : ''; }
+function bgIsCurrent() { const b = S.bg; return !!b && ((b.kind === 'p' && S.P === b.doc) || (b.kind === 'l' && S.L === b.doc) || (b.kind === 'd' && S.D === b.doc)); }
+async function saveBg() {
+  const b = S.bg; if (!b || bgIsCurrent()) return;
+  const body = diffDoc(b.doc, b.snap, b.kind === 'p' ? ['sections', 'extras'] : []);
+  if (!Object.keys(body).length) return;
+  const sent = snapOf(b.doc), url = { p: '/api/projects/', l: '/api/labs/', d: '/api/decks/' }[b.kind];
+  try { await api.put(url + b.doc.id, body); b.snap = sent; } catch {}
+}
+function bgTitle(b) { const d = b.doc; return b.kind === 'l' ? (d.name || (d.number ? `ЛР ${d.number}` : 'Лабораторная')) : (d.name || d.topic || 'Работа'); }
+function drawBg() {
+  let el = $('#bg-job');
+  if (!S.bg || bgIsCurrent()) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'bg-job'; document.body.appendChild(el); }
+  const what = { all: 'пишу разделы', one: 'пишу раздел', plan: 'составляю план', code: 'пишу код', report: 'пишу отчёт', explain: 'пишу объяснение', slides: 'делаю слайды', fix: 'исправляю', rw: 'переписываю', extra: 'готовлю материалы' }[S.bg.busy] || 'работаю';
+  el.innerHTML = `<span class="spin"></span><div style="min-width:0"><b>В фоне: ${esc(bgTitle(S.bg))}</b><div class="small">${what}${S.running ? ': ' + esc(S.running) : ''}</div></div>
+    <a class="btn sm" href="${esc(S.bg.href)}">Открыть</a><button class="btn sm ghost" id="bg-stop" title="Остановить">${ic('stop', 14)}</button>`;
+  $('#bg-stop', el).onclick = () => { S.stopAll = true; if (S.abort) S.abort.abort(); };
+}
+setInterval(async () => {
+  if (!S.bg) return;
+  if (S.busy) { drawBg(); return; }
+  const b = S.bg;
+  await saveBg(); S.bg = null; drawBg();
+  if (!bgIsCurrent() && curDocKey() !== b.key) toast(`Готово в фоне: «${bgTitle(b)}». Всё сохранено.`, 'ok', 6000);
+}, 1000);
 function toast(msg, kind = '', ms = 4200) {
   const el = document.createElement('div');
   el.className = 'toast ' + kind;
-  el.innerHTML = `<div style="flex:1">${msg}</div>`;
+  const body = document.createElement('div');
+  body.style.flex = '1';
+  body.textContent = unesc(msg);
+  el.appendChild(body);
   $('#toasts').appendChild(el);
   setTimeout(() => { el.style.opacity = '0'; el.style.transition = '.3s'; setTimeout(() => el.remove(), 300); }, ms);
   return el;
@@ -178,11 +254,40 @@ const WORK_OPTS = [
   ['examples', 'Примеры из практики'], ['formulas', 'Формулы и расчёты'],
 ];
 const LAB_OPTS = [
-  ['code', 'Код программы'], ['comments', 'Комментарии в коде'], ['tests', 'Примеры запуска и тесты'], ['howto', 'Инструкция по запуску (README)'],
-  ['report', 'Отчёт в Word'], ['questions', 'Ответы на контрольные вопросы'], ['screenshots', 'Места под скриншоты в отчёте'],
+  ['code', 'Код программы'], ['tests', 'Примеры запуска и тесты'], ['howto', 'Инструкция по запуску (README)'],
+  ['report', 'Отчёт в Word'], ['auto_shots', 'Снимки запуска в отчёт сами'], ['questions', 'Ответы на контрольные вопросы'], ['screenshots', 'Места под скриншоты в отчёте'],
   ['algorithm', 'Описание алгоритма по шагам'], ['listing', 'Листинг кода в отчёте'],
   ['explain', 'Лёгкое объяснение для Obsidian (.md)'],
 ];
+// уровни комментариев в коде лабы (правка 10): слайдер 0-4
+// LAB-06: смысловые уровни с живым примером. Меняются только комментарии, сам алгоритм остаётся тем же
+const COMMENT_LEVELS = [
+  ['без комментариев', 'Чистый код без комментариев.', 'total = sum(nums)\nprint(total)'],
+  ['кратко', 'Короткая пометка у важных строк, остальное без комментариев.', 'total = sum(nums)  # сумма чисел\nprint(total)'],
+  ['по блокам', 'Подписан каждый блок: ввод, проверка, расчёт, вывод. Удобно ориентироваться в длинной программе.', '# --- Расчёт ---\ntotal = sum(nums)  # сумма чисел\n# --- Вывод ---\nprint(total)'],
+  ['с объяснением логики', 'Каждый шаг алгоритма объяснён: что делается и зачем. По комментариям можно пересказать программу преподавателю.', '# --- Расчёт суммы ---\n# складываем все введённые числа\ntotal = sum(nums)\n# показываем результат пользователю\nprint(total)'],
+  ['подробно, учебно', 'Как «с объяснением логики», и у непростых мест сказано, почему сделано так, а не иначе. Для подготовки к защите.', '# --- Расчёт суммы ---\n# складываем все введённые числа;\n# sum() короче ручного цикла, цикл нужен,\n# если часть чисел надо пропускать\ntotal = sum(nums)\nprint(total)'],
+];
+const commentLevelOf = o => { const v = parseInt(o.comment_level, 10); return Number.isNaN(v) ? (o.comments === false ? 0 : 1) : Math.max(0, Math.min(4, v)); };
+function commentBox(o) {
+  const v = commentLevelOf(o);
+  return `<div class="cmt-box"><div class="row" style="gap:10px"><b>Сколько объяснять в комментариях:</b><span class="badge accent" data-cl-name>${COMMENT_LEVELS[v][0]}</span></div>
+    <input type="range" class="cmt-range" min="0" max="4" step="1" value="${v}" data-bind="options.comment_level" aria-label="Уровень комментариев">
+    <div class="cmt-scale">${COMMENT_LEVELS.map(([n]) => `<span>${n}</span>`).join('')}</div>
+    <div class="cmt-demo"><div class="small muted" data-cl-hint>${COMMENT_LEVELS[v][1]}</div><pre class="cmt-ex" data-cl-ex>${esc(COMMENT_LEVELS[v][2])}</pre></div>
+    <p class="small muted" style="margin:4px 0 0">Код и алгоритм от уровня не меняются, только комментарии.</p>
+    <label class="switch" style="margin-top:8px" data-btip="В подписи блока появится пометка, насколько он сложный, а у сложных ещё и что про него обычно спрашивают. Например: «# --- Поиск по ключу --- [сложно: почему словарь, а не список]»"><input type="checkbox" data-bind="options.comment_marks" ${o.comment_marks ? 'checked' : ''} ${v ? '' : 'disabled'}><i></i>Подсказки к защите: пометить сложные блоки и что про них спросят</label></div>`;
+}
+function bindCommentBox(root, o) {
+  root.addEventListener('input', e => {
+    if (e.target.dataset.bind !== 'options.comment_level') return;
+    const v = Math.max(0, Math.min(4, parseInt(e.target.value, 10) || 0));
+    o.comment_level = v; o.comments = v > 0;
+    const n = $('[data-cl-name]', root), h = $('[data-cl-hint]', root), ex = $('[data-cl-ex]', root), mk = $('[data-bind="options.comment_marks"]', root);
+    if (n) n.textContent = COMMENT_LEVELS[v][0]; if (h) h.textContent = COMMENT_LEVELS[v][1]; if (ex) ex.textContent = COMMENT_LEVELS[v][2];
+    if (mk) mk.disabled = !v;
+  });
+}
 const TASK_MODELS = [
   ['plan', 'План и список лаб', 'короткие ответы'], ['text', 'Текст работы', 'разделы, правки'], ['code', 'Код', 'программы и лабы'],
   ['report', 'Отчёты по лабам', ''], ['explain', 'Объяснения Obsidian', ''], ['review', 'Проверка качества', 'очередь, выжимки'],
@@ -197,7 +302,7 @@ const LANGS = ['Python', 'C++', 'C', 'C#', 'Java', 'JavaScript', 'TypeScript', '
 const LEVELS = ['школьник старших классов', 'студент колледжа', 'студент бакалавриата', 'магистрант'];
 const S = {
   settings: null, P: null, parsed: { items: [], alloc: {}, order: [] }, tab: 'params', cur: null,
-  busy: null, abort: null, newDraft: null, newFile: null, rw: { src: '', out: '', wishes: '' }, chk: '',
+  busy: null, abort: null, newDraft: null, newFile: null, rw: { src: '', out: '', wishes: '', mode: 'rewrite', style_mode: 'academic' }, chk: '',
   styleAfter: localStorage.getItem('styleAfter') === '1', lastExport: null,
   skip: new Set(), failed: new Set(), follow: true, themes: null, batch: null,
 };

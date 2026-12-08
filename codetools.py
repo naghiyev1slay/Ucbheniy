@@ -1,6 +1,7 @@
 """Код лабораторных и курсовых: запуск C# через dotnet, проект Visual Studio, снимок окна программы,
 листинги картинками и пошаговая трассировка Python для «визуального отладчика»."""
 import io
+import json
 import os
 import re
 import shutil
@@ -9,6 +10,8 @@ import sys
 import time
 import uuid
 from pathlib import Path
+
+import procguard
 
 IS_WIN = sys.platform.startswith("win")
 NO_WINDOW = 0x08000000 if IS_WIN else 0
@@ -80,10 +83,11 @@ def project_name(title):
     return n if n and n[0].isalpha() else ("Lab" + n if n else "Lab")
 
 
-def csproj(kind="console", tfm="net8.0"):
+def csproj(kind="console", tfm="net8.0", name=None):
     win = kind in ("winforms", "wpf")
     props = [f"<OutputType>{'WinExe' if win else 'Exe'}</OutputType>",
              f"<TargetFramework>{tfm}{'-windows' if win else ''}</TargetFramework>",
+             *([f"<AssemblyName>{name}</AssemblyName>", f"<RootNamespace>{name}</RootNamespace>"] if name else []),
              "<ImplicitUsings>enable</ImplicitUsings>", "<Nullable>disable</Nullable>", "<LangVersion>latest</LangVersion>"]
     if kind == "winforms":
         props.append("<UseWindowsForms>true</UseWindowsForms>")
@@ -116,11 +120,16 @@ def vs_files(files, title):
     Возвращает список (относительный путь, текст). Свои .sln/.csproj из ответа модели заменяются нашими."""
     name = project_name(title)
     kind = csharp_kind(files)
-    out = [(f"{name}.sln", solution(name)), (f"{name}/{name}.csproj", csproj(kind, target_framework()))]
+    out = [(f"{name}.sln", solution(name)), (f"{name}/{name}.csproj", csproj(kind, target_framework(), name)),
+           # CODE-01: профиль запуска «Project» берёт exe из своей сборки, без абсолютных путей и старых папок.
+           # Из-за чужого launchSettings.json Visual Studio писала «LR1.exe не существует»
+           (f"{name}/Properties/launchSettings.json", json.dumps({"profiles": {name: {"commandName": "Project"}}}, indent=2) + "\n")]
     for f in files:
         n = f["name"].replace("\\", "/")
-        if n.lower().endswith((".sln", ".csproj")):
-            continue
+        low = n.lower()
+        if low.endswith((".sln", ".csproj", ".user", ".suo")) or low.endswith("launchsettings.json") \
+                or low.split("/")[0] in ("bin", "obj", ".vs") or re.match(r"^[a-z]:/|^/", low):
+            continue  # чужие файлы проекта, кэш сборки и абсолютные пути ломают запуск после переноса папки
         out.append((f"{name}/{n}", f["content"]))
     return out
 
@@ -181,7 +190,8 @@ def run_csharp(files, stdin="", timeout=20, work=None, capture_gui=True):
             old.unlink()
     for f in files:
         rel = Path(f["name"].replace("\\", "/"))
-        if rel.is_absolute() or ".." in rel.parts or rel.suffix.lower() in (".sln", ".csproj"):
+        if rel.is_absolute() or ".." in rel.parts or rel.suffix.lower() in (".sln", ".csproj", ".user") \
+                or rel.name.lower() == "launchsettings.json" or (rel.parts and rel.parts[0].lower() in ("bin", "obj", ".vs")):
             continue
         t = src / rel
         t.parent.mkdir(parents=True, exist_ok=True)
@@ -204,17 +214,24 @@ def run_csharp(files, stdin="", timeout=20, work=None, capture_gui=True):
                 errs.append(f"{m.group(1)}, строка {m.group(2)}: {m.group(4)} {m.group(5)}")
         return {"ok": False, "code": b.returncode, "stdout": "", "stderr": "\n".join(dict.fromkeys(errs)) or blog[-4000:],
                 "compile_error": True, "entry": "App", "gui": kind != "console", "lang": "csharp", "plots": []}
-    out_dir = next((p for p in (src / "bin" / "Debug").glob("net*") if p.is_dir()), None)
-    if not out_dir:
-        return {"ok": False, "error": "Сборка прошла, но готовая программа не найдена"}
+    # ровно та папка, в которую собирали сейчас: после смены версии .NET старая папка net*/ не подхватывается (CODE-01)
+    tfm = target_framework() + ("-windows" if kind != "console" else "")
+    out_dir = src / "bin" / "Debug" / tfm
+    if not out_dir.is_dir():
+        cands = sorted((p for p in (src / "bin" / "Debug").glob("net*") if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)
+        out_dir = cands[0] if cands else None
+    target = (out_dir / ("App.exe" if kind != "console" else "App.dll")) if out_dir else None
+    if not target or not target.exists():
+        return {"ok": False, "error": f"Сборка прошла, но файла программы нет ({'App.exe' if kind != 'console' else 'App.dll'} в "
+                                      f"bin/Debug/{tfm}). Удали папку {work} и запусти ещё раз: приложение соберёт проект заново."}
     if kind != "console":
         app = out_dir / "App.exe"
         res = run_gui([str(app)], cwd=out_dir, timeout=12) if capture_gui else {"ok": True}
         return {"ok": res.get("ok", False), "code": 0, "stdout": "", "stderr": res.get("error", ""), "entry": "App.exe",
                 "gui": True, "window_png": res.get("png"), "lang": "csharp", "plots": [], "timeout": True}
     try:
-        p = subprocess.run([exe, str(out_dir / "App.dll")], cwd=out_dir, input=stdin.encode("utf-8"), capture_output=True,
-                           timeout=timeout, env=env, creationflags=NO_WINDOW)
+        p = procguard.run([exe, str(out_dir / "App.dll")], cwd=out_dir, input=stdin.encode("utf-8"), timeout=timeout, env=env,
+                          mem=procguard.MEM_LIMIT if IS_WIN else None)
         out, err, code, to = _decode(p.stdout), _decode(p.stderr), p.returncode, False
     except subprocess.TimeoutExpired as e:
         out, err, code, to = _decode(e.stdout or b""), f"Программа не завершилась за {timeout} с (возможно, бесконечный цикл или ждёт ввод).", -1, True
@@ -230,7 +247,7 @@ def run_gui(cmd, cwd=None, timeout=12, env=None):
     if not IS_WIN:
         return {"ok": False, "error": "Снимок окна работает только на Windows"}
     try:
-        proc = subprocess.Popen(cmd, cwd=cwd, env=env or safe_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc, job = procguard.popen(cmd, cwd=cwd, env=env or safe_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as e:
         return {"ok": False, "error": f"Не удалось запустить программу: {e}"}
     try:
@@ -249,8 +266,7 @@ def run_gui(cmd, cwd=None, timeout=12, env=None):
             return {"ok": False, "error": "Программа закрылась, не открыв окно" + (f": {err.strip()[-1500:]}" if err.strip() else "")}
         return {"ok": False, "error": f"За {timeout} с окно программы не появилось"}
     finally:
-        if proc.poll() is None:
-            proc.kill()
+        procguard.kill_tree(proc, job)  # вместе с дочерними процессами
 
 
 def _find_window(pid):
@@ -273,45 +289,105 @@ def _find_window(pid):
     return found[0] if found else None
 
 
+LAST_CAPTURE = {}
+
+
 def capture_window(hwnd):
-    """PrintWindow с PW_RENDERFULLCONTENT: окно снимается целиком, даже если его что-то перекрывает."""
+    """LAB-05. Снимок окна WinForms как на обычном скриншоте.
+
+    Причина квадратов вместо значков: PrintWindow рисует рамку окна сам, без DWM. Кнопки «свернуть, развернуть,
+    закрыть» в Windows 10 и 11 рисует DWM шрифтом Segoe MDL2 / Fluent Icons, и в снимке PrintWindow они
+    выходят пустыми квадратами. Вторая причина: процесс без DPI-осознанности получает ужатые координаты, и
+    при масштабе 125-150 % снимок обрезан или размыт.
+
+    Обходной путь: поток переводится в режим Per-Monitor v2, окно выводится наверх, и снимается экран по
+    настоящей границе окна от DWM (DWMWA_EXTENDED_FRAME_BOUNDS, без прозрачной тени). Так рамка и значки
+    ровно такие, как видит пользователь. Если окно не удалось вывести наверх, берётся PrintWindow
+    с PW_RENDERFULLCONTENT, а способ записывается в LAST_CAPTURE."""
     import ctypes
     from ctypes import wintypes
-    from PIL import Image
+    from PIL import Image, ImageGrab
     user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+    LAST_CAPTURE.clear()
+    old_ctx = None
     try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        old_ctx = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
     except Exception:  # noqa: BLE001
-        pass
-    r = wintypes.RECT()
-    user32.GetWindowRect(hwnd, ctypes.byref(r))
-    w, h = r.right - r.left, r.bottom - r.top
-    hdc = user32.GetWindowDC(hwnd)
-    mdc = gdi32.CreateCompatibleDC(hdc)
-    bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
-    gdi32.SelectObject(mdc, bmp)
-    ok = user32.PrintWindow(hwnd, mdc, 2)
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        r = wintypes.RECT()
+        try:  # граница окна без невидимой тени
+            ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r))
+        except Exception:  # noqa: BLE001
+            pass
+        if r.right - r.left < 10:
+            user32.GetWindowRect(hwnd, ctypes.byref(r))
+        img = None
+        # 1) настоящий снимок экрана: окно наверх, без фокуса чужих окон
+        try:
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.keybd_event(0x12, 0, 0, 0)  # Alt разрешает SetForegroundWindow из фонового процесса
+            user32.keybd_event(0x12, 0, 2, 0)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)  # HWND_TOPMOST, без сдвига
+            time.sleep(0.45)
+            if user32.GetForegroundWindow() == hwnd or _on_top(user32, hwnd, r):
+                img = ImageGrab.grab(bbox=(r.left, r.top, r.right, r.bottom), all_screens=True)
+                LAST_CAPTURE.update(method="screen", why="окно наверху, снимок экрана по рамке DWM")
+        except Exception as e:  # noqa: BLE001
+            LAST_CAPTURE["why"] = f"снимок экрана не вышел: {e}"
+        finally:
+            user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)  # HWND_NOTOPMOST
+        if img is None or img.getextrema() == ((0, 0), (0, 0), (0, 0)):
+            # 2) PrintWindow: окно перекрыто или свёрнуто. Значки рамки здесь могут выйти квадратами
+            wr = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(wr))
+            w, h = wr.right - wr.left, wr.bottom - wr.top
+            hdc = user32.GetWindowDC(hwnd)
+            mdc = gdi32.CreateCompatibleDC(hdc)
+            bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+            gdi32.SelectObject(mdc, bmp)
+            ok = user32.PrintWindow(hwnd, mdc, 2)
 
-    class BITMAPINFOHEADER(ctypes.Structure):
-        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
-                    ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD), ("biSizeImage", wintypes.DWORD),
-                    ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
-                    ("biClrImportant", wintypes.DWORD)]
-    bi = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
-    buf = ctypes.create_string_buffer(w * h * 4)
-    gdi32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bi), 0)
-    gdi32.DeleteObject(bmp)
-    gdi32.DeleteDC(mdc)
-    user32.ReleaseDC(hwnd, hdc)
-    img = Image.frombuffer("RGB", (w, h), buf, "raw", "BGRX", 0, 1)
-    if not ok or img.getextrema() == ((0, 0), (0, 0), (0, 0)):  # PrintWindow не сработал: снимаем экран по рамке окна
-        from PIL import ImageGrab
-        user32.SetForegroundWindow(hwnd)
-        time.sleep(0.4)
-        img = ImageGrab.grab(bbox=(r.left, r.top, r.right, r.bottom))
+            class BITMAPINFOHEADER(ctypes.Structure):
+                _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+                            ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD), ("biSizeImage", wintypes.DWORD),
+                            ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+                            ("biClrImportant", wintypes.DWORD)]
+            bi = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+            buf = ctypes.create_string_buffer(w * h * 4)
+            gdi32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bi), 0)
+            gdi32.DeleteObject(bmp)
+            gdi32.DeleteDC(mdc)
+            user32.ReleaseDC(hwnd, hdc)
+            img = Image.frombuffer("RGB", (w, h), buf, "raw", "BGRX", 0, 1)
+            # обрезаем невидимую рамку вокруг окна, как у снимка экрана
+            dx, dy = r.left - wr.left, r.top - wr.top
+            if 0 <= dx < 40 and 0 <= dy < 40 and r.right - r.left > 10:
+                img = img.crop((dx, dy, dx + (r.right - r.left), dy + (r.bottom - r.top)))
+            LAST_CAPTURE.update(method="printwindow" if ok else "printwindow-failed",
+                                why=LAST_CAPTURE.get("why") or "окно не удалось вывести наверх")
+    finally:
+        if old_ctx:
+            try:
+                user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(old_ctx))
+            except Exception:  # noqa: BLE001
+                pass
     bio = io.BytesIO()
     img.save(bio, "PNG")
     return bio.getvalue()
+
+
+def _on_top(user32, hwnd, r):
+    """Окно видно в центре своей рамки: точка в центре принадлежит ему, а не чужому окну."""
+    from ctypes import wintypes
+    pt = wintypes.POINT((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+    top = user32.WindowFromPoint(pt)
+    return bool(top) and (top == hwnd or user32.GetAncestor(top, 2) == hwnd)  # GA_ROOT
 
 
 # ---------- листинги картинками ----------
@@ -400,11 +476,11 @@ def trace_python(files, entry, stdin, python_cmd, timeout=15):
                 continue
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(f["content"], encoding="utf-8")
-        (root / "_trace.py").write_text(TRACER, encoding="utf-8")
+        (root / "_trace.py").write_text(procguard.PY_GUARD + TRACER, encoding="utf-8")
         try:
-            p = subprocess.run(python_cmd + ["_trace.py", str(root / entry)], cwd=root, input=stdin, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=timeout, env=safe_env() | {"PYTHONIOENCODING": "utf-8", "MPLBACKEND": "Agg"},
-                               creationflags=NO_WINDOW)
+            import runner
+            p = procguard.run(python_cmd + ["_trace.py", str(root / entry)], cwd=root, input=stdin, timeout=timeout,
+                              env=runner.guard_env(root), text=True)
         except subprocess.TimeoutExpired:
             return {"rows": [], "error": f"Программа не завершилась за {timeout} с"}
         try:

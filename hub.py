@@ -5,10 +5,11 @@ import json
 import math
 import re
 import time
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 import prompts
 import quality
+import preflight
 import storage
 import textutils as tu
 from docx_export import is_listing_appendix
@@ -57,8 +58,9 @@ def project_report(p):
     body = [(h, t) for h, t in texts if h != src_h]
     groups = []
 
-    def group(name, problems, ok_text):
-        groups.append({"name": name, "problems": [x for x in problems if x], "ok": ok_text})
+    def group(name, problems, ok_text, warnings=(), skipped=""):
+        groups.append({"name": name, "problems": [x for x in problems if x], "warnings": [x for x in warnings if x],
+                       "ok": ok_text, "skipped": skipped})
 
     empty = [h for h, t in texts if not t.strip()]
     unfinished = [h for h, t in texts if "⟦раздел не дописан⟧" in (t or "")]
@@ -77,13 +79,21 @@ def project_report(p):
     group("Соответствие методичке", ["Чек-лист по методичке ещё не составлен" if not checklist and p.get("manual") else "",
                                     *[f"Не выполнено: {x}" for x in fails[:8]],
                                     f"Не проверено требований: {sum(1 for c in checklist if not c.get('status'))}" if checklist and any(not c.get("status") for c in checklist) else ""],
-          "Требования методички выполнены" if checklist else "Методички нет, проверять не по чему")
+          "Требования методички выполнены", skipped="" if checklist or p.get("manual") else "методички нет, проверять не по чему")
     refs = quality.check_refs(body, p["sections"].get(src_h, "") if src_h else "")
     old = facts.get("источников", 0) - facts.get("источников_за_5_лет", 0)
     group("Качество источников", refs["problems"] + [
         f"Старше 5 лет: {old} из {facts.get('источников', 0)}" if facts.get("источников") and old > facts["источников"] / 2 else "",
         f"Без года издания: {facts.get('источников_без_года')}" if facts.get("источников_без_года") else ""],
         f"Источников {facts.get('источников', 0)}, ссылки в порядке")
+    sc = S.src_check_summary(p)  # SRC-01: сверка с каталогами
+    if sc:
+        miss = [f"Записи {', '.join(map(str, sc['missing'][:8]))} не найдены ни в одном каталоге: проверь вручную или замени"] if sc["missing"] else []
+        part = [f"Запись {n}: {note}" for n, note in sc["partial"][:6]]
+        unchecked = sc["total"] - sc["checked"]
+        group("Реальность источников", miss, f"Все {sc['total']} записей найдены в каталогах или по ссылкам",
+              part + ([f"Не сверено записей: {unchecked}. Нажми «Ссылки» → «Сверить с каталогами»"] if 0 < unchecked < sc["total"] else []),
+              skipped="" if sc["checked"] else "список ещё не сверялся с каталогами: «Ссылки» → «Сверить с каталогами»")
     lo = S.leftovers(p, texts)
     group("Таблицы и рисунки", quality.check_numbering(body) + lo, "Нумерация и рисунки в порядке")
     stamps = []
@@ -102,18 +112,35 @@ def project_report(p):
             code.append("Последний запуск программы закончился ошибкой")
         if not any(is_listing_appendix(i["heading"]) for i in items if i["kind"] == "appendix"):
             code.append("В плане нет приложения с листингом программы")
-    group("Проверка кода", code, "Программа запускалась без ошибок" if p.get("files") else "Программы в работе нет")
-    fmt_issues = []
+    group("Проверка кода", code, "Программа запускалась без ошибок", skipped="" if p.get("files") else "программы в работе нет")
+    fmt_issues, fmt_warn, fmt_skip = [], [], ""
     if items:
         try:
             data = S.render_work(p, items)
             issues, _, _ = S.docx_tools.check_docx(data, S.load_settings()["format"])
-            fmt_issues = [f"{i['title']}" + (f" ({i['count']} раз)" if i.get("count", 1) > 1 else "") for i in issues if i.get("sev") == "err"][:8]
+            name = lambda i: f"{i['title']}" + (f" ({i['count']} раз)" if i.get("count", 1) > 1 else "")  # noqa: E731
+            fmt_issues = [name(i) for i in issues if i.get("sev") == "err"][:8]
+            fmt_warn = [name(i) for i in issues if i.get("sev") == "warn"][:8]  # предупреждения тоже видны (P2-06)
         except Exception as e:  # noqa: BLE001
             fmt_issues = [f"Не удалось собрать Word для проверки: {e}"]
-    group("Проверка оформления", fmt_issues, "Оформление Word по ГОСТ в порядке")
-    total = sum(len(g["problems"]) for g in groups)
-    score = max(0, 100 - total * 6)
+    else:
+        fmt_skip = "нет плана, Word не собирался"
+    group("Проверка оформления", fmt_issues, "Оформление Word по ГОСТ в порядке", fmt_warn, fmt_skip)
+    _preflight_group(group, preflight.check_project([(h, t) for h, t in texts if t.strip()]))
+    # DOC-03: рамка и штамп. Нужны ли они, видно по чек-листу методички и требованиям вуза
+    need_txt = " ".join(c.get("text", "") for c in checklist) + " " + (S.load_settings().get("requirements") or "") + " " + (p.get("manual") or "")[:60000]
+    need = bool(re.search(r"основн\w* надпис|штамп|рамк\w* по ГОСТ|ГОСТ 2\.104", need_txt, re.I))
+    frame = S.project_frame(p)
+    if frame or need:
+        try:
+            docx_bytes = S.render_work(p, items) if (frame and items) else None
+        except Exception:  # noqa: BLE001
+            docx_bytes = None
+        st_err, st_warn = quality.check_stamp(frame, need, docx_bytes)
+        group("Рамка и штамп", st_err, "Рамка и основная надпись на месте, поля заполнены", st_warn)
+    else:
+        group("Рамка и штамп", [], "", skipped="методичка не требует рамку, и в экспорте она выключена")
+    total, score, checks = _score(groups, 6)
     actions = []
     if refs.get("can_renumber"):
         actions.append({"id": "renumber", "title": "Перенумеровать источники по порядку упоминания"})
@@ -121,7 +148,8 @@ def project_report(p):
         actions.append({"id": "figures", "title": "Нарисовать недостающие схемы"})
     if empty:
         actions.append({"id": "write", "title": "Дописать пустые разделы", "href": f"#/p/{p['id']}/text"})
-    return {"groups": groups, "problems": total, "score": score, "actions": actions, "title": _title("project", p)}
+    return {"groups": groups, "problems": total, "warnings": sum(len(g["warnings"]) for g in groups), "score": score, "checks": checks,
+            "score_note": SCORE_NOTE, "actions": actions, "title": _title("project", p)}
 
 
 def lab_report(lab):
@@ -134,14 +162,42 @@ def lab_report(lab):
         probs.append("Код ни разу не запускался")
     elif run and not run.get("ok"):
         probs.append("Последний запуск закончился ошибкой")
-    groups.append({"name": "Проверка кода", "problems": probs, "ok": "Код запускался без ошибок"})
+    groups.append({"name": "Проверка кода", "problems": probs, "warnings": [], "ok": "Код запускался без ошибок", "skipped": ""})
     rep = []
     if lab["options"].get("report", True) and not (lab.get("report") or "").strip():
         rep.append("Отчёт не написан")
     rep += S.leftovers(lab, [("Отчёт", lab.get("report", ""))], shots=bool(lab.get("shots")))
-    groups.append({"name": "Отчёт", "problems": rep, "ok": "Отчёт написан, заглушек не осталось"})
-    total = sum(len(g["problems"]) for g in groups)
-    return {"groups": groups, "problems": total, "score": max(0, 100 - total * 10), "actions": [], "title": _title("lab", lab)}
+    groups.append({"name": "Отчёт", "problems": rep, "warnings": [], "ok": "Отчёт написан, заглушек не осталось",
+                   "skipped": "" if lab["options"].get("report", True) else "отчёт не нужен по настройкам лабы"})
+    if (lab.get("report") or "").strip():
+        _preflight_group(lambda *a, **k: groups.append({"name": a[0], "problems": [x for x in a[1] if x], "warnings": [x for x in (a[3] if len(a) > 3 else k.get("warnings", ())) if x],
+                                                        "ok": a[2], "skipped": ""}),
+                         preflight.check_text("Отчёт", lab["report"], skip_markup=True))
+    total, score, checks = _score(groups, 10)
+    return {"groups": groups, "problems": total, "warnings": sum(len(g.get("warnings") or []) for g in groups), "score": score, "checks": checks,
+            "score_note": SCORE_NOTE, "actions": [], "title": _title("lab", lab)}
+
+
+def _preflight_group(group, found):
+    """QA-01: финальная вычитка без модели. В строке: где, что не так и кусок текста."""
+    fmt = lambda f: f"{f['where']}: {f['what']}" + (f" ({f['frag'][:90]})" if f.get("frag") else "")  # noqa: E731
+    errs = [fmt(f) for f in found if f["sev"] == "err"]
+    warns = [fmt(f) for f in found if f["sev"] != "err"]
+    group("Финальная вычитка", errs[:12] + ([f"…и ещё {len(errs) - 12}"] if len(errs) > 12 else []),
+          "Заглушек, служебных фраз, разорванных слов и опечаток со смешанным алфавитом нет",
+          warns[:12] + ([f"…и ещё {len(warns) - 12}"] if len(warns) > 12 else []))
+
+
+SCORE_NOTE = "Ориентир по автоматическим проверкам, а не оценка за работу: ошибка снимает больше, предупреждение меньше, непроведённые проверки не учитываются."
+
+
+def _score(groups, per_err):
+    """Балл по выполненным проверкам: ошибки весят больше предупреждений (P2-06 аудита)."""
+    done = [g for g in groups if not g.get("skipped")]
+    total = sum(len(g["problems"]) for g in done)
+    warns = sum(len(g.get("warnings") or []) for g in done)
+    score = max(0, round(100 - total * per_err - warns * 2)) if done else 0
+    return total, score, {"done": len(done), "all": len(groups)}
 
 
 @router.get("/api/quality/{kind}/{did}")
@@ -387,41 +443,123 @@ def _lab_load():
             return json.loads(f.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
             pass
-    return {"pw": "", "configs": [], "runs": [], "scenarios": []}
+    return {"auth": {}, "configs": [], "runs": [], "scenarios": []}
 
 
-def _lab_auth(token):
+# ---------- вход в лабораторию (P1-02 аудита) ----------
+# Пароль обязателен: пока он не задан, все действия лаборатории закрыты (fail-closed). Пароль хранится как PBKDF2-SHA256
+# с личной солью, а вход выдаёт случайный токен сессии со сроком жизни. Токен идёт в заголовке, не в адресе.
+PBKDF2_ITER = 310_000
+SESSION_TTL = 12 * 3600
+_SESSIONS = {}   # токен -> время окончания
+_FAILS = []      # время неудачных попыток входа
+MIN_PW = 8
+
+
+def _pbkdf2(pw, salt, it=PBKDF2_ITER):
+    return hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), bytes.fromhex(salt), it).hex()
+
+
+def _legacy(pw):
+    return hashlib.sha256(("uw-ailab:" + pw).encode("utf-8")).hexdigest()
+
+
+def _set_password(d, pw):
+    import secrets
+    salt = secrets.token_hex(16)
+    d["auth"] = {"algo": "pbkdf2_sha256", "iter": PBKDF2_ITER, "salt": salt, "hash": _pbkdf2(pw, salt)}
+    d.pop("pw", None)
+
+
+def _has_password(d):
+    return bool((d.get("auth") or {}).get("hash") or d.get("pw"))
+
+
+def _check_password(d, pw):
+    import hmac
+    a = d.get("auth") or {}
+    if a.get("hash"):
+        return hmac.compare_digest(_pbkdf2(pw, a["salt"], int(a.get("iter") or PBKDF2_ITER)), a["hash"])
+    if d.get("pw") and hmac.compare_digest(_legacy(pw), d["pw"]):  # пароль из версии до 2.2: переводим на PBKDF2
+        _set_password(d, pw)
+        storage.write_json(_lab_file(), d)
+        return True
+    return False
+
+
+def _new_session():
+    import secrets
+    now = time.time()
+    for t in [t for t, exp in _SESSIONS.items() if exp < now]:
+        _SESSIONS.pop(t, None)
+    tok = secrets.token_urlsafe(32)
+    _SESSIONS[tok] = now + SESSION_TTL
+    return tok
+
+
+def _rate_limit():
+    now = time.time()
+    _FAILS[:] = [t for t in _FAILS if now - t < 600]
+    if len(_FAILS) >= 5:
+        wait = int(600 - (now - _FAILS[0])) + 1
+        raise HTTPException(429, f"Слишком много неверных попыток. Подожди {max(1, wait // 60)} мин.")
+
+
+def _token(request):
+    return request.headers.get("x-lab-token", "") if request is not None else ""
+
+
+def _lab_auth(request):
     d = _lab_load()
-    if d["pw"] and token != d["pw"]:
-        raise HTTPException(403, "Неверный пароль лаборатории")
+    if not _has_password(d):
+        raise HTTPException(403, "Сначала задай пароль AI-лаборатории")
+    exp = _SESSIONS.get(_token(request))
+    if not exp or exp < time.time():
+        _SESSIONS.pop(_token(request), None)
+        raise HTTPException(401, "Войди в AI-лабораторию заново")
     return d
 
 
-def _hash(pw):
-    return hashlib.sha256(("uw-ailab:" + pw).encode("utf-8")).hexdigest()
+@router.post("/api/ailab/setup")
+def ailab_setup(body: dict):
+    """Первичная настройка: только пока пароля нет."""
+    d = _lab_load()
+    if _has_password(d):
+        raise HTTPException(409, "Пароль уже задан. Войди с ним.")
+    pw = str(body.get("password") or "")
+    if len(pw) < MIN_PW:
+        raise HTTPException(400, f"Придумай пароль от {MIN_PW} символов")
+    _set_password(d, pw)
+    storage.write_json(_lab_file(), d)
+    return {"token": _new_session(), "created": True}
 
 
 @router.post("/api/ailab/login")
 def ailab_login(body: dict):
     d = _lab_load()
-    pw = str(body.get("password") or "")
-    if not d["pw"]:
-        if len(pw) < 4:
-            raise HTTPException(400, "Придумай пароль от 4 символов")
-        d["pw"] = _hash(pw)
-        storage.write_json(_lab_file(), d)
-        return {"token": d["pw"], "created": True}
-    if _hash(pw) != d["pw"]:
+    if not _has_password(d):
+        raise HTTPException(403, "Пароль ещё не задан: сначала придумай его")
+    _rate_limit()
+    if not _check_password(d, str(body.get("password") or "")):
+        _FAILS.append(time.time())
         raise HTTPException(403, "Неверный пароль")
-    return {"token": d["pw"]}
+    _FAILS.clear()
+    return {"token": _new_session()}
+
+
+@router.post("/api/ailab/logout")
+def ailab_logout(request: Request):
+    _SESSIONS.pop(_token(request), None)
+    return {"ok": True}
 
 
 @router.get("/api/ailab/state")
-def ailab_state(token: str = ""):
+def ailab_state(request: Request):
     d = _lab_load()
-    if not d["pw"]:
-        return {"need_password": True, "new": True}
-    if token != d["pw"]:
+    if not _has_password(d):
+        return {"need_password": True, "new": True, "min": MIN_PW}
+    exp = _SESSIONS.get(_token(request))
+    if not exp or exp < time.time():
         return {"need_password": True}
     s = S.load_settings()
     models = sorted({s["model"], s["style_model"], s["search_model"], *[m for m in s["task_models"].values() if m], *S.GATEWAY_MODELS} - {""})
@@ -429,24 +567,33 @@ def ailab_state(token: str = ""):
 
 
 @router.post("/api/ailab/run")
-def ailab_run(body: dict):
+def ailab_run(body: dict, request: Request):
     """Один прогон: модель, системный промпт, запрос. Время, токены и цена записываются."""
-    d = _lab_auth(body.get("token"))
+    d = _lab_auth(request)
     model = str(body.get("model") or "").strip()
     llm = S.make_llm(doc=("ailab", "run", "AI-лаборатория"))
     if model:
         llm.model, llm.fallback_model = model, ""
-    before = dict(S.USAGE)
+    # расход именно этого запроса, а не разница общего счётчика: параллельная генерация в него не попадёт (P2-07)
+    mine = {"i": 0, "o": 0, "cr": 0, "cw": 0}
+    prev = llm.on_usage
+
+    def count(m, i, o, cr, cw, web):
+        mine["i"] += i
+        mine["o"] += o
+        mine["cr"] += cr
+        mine["cw"] += cw
+        if prev:
+            prev(m, i, o, cr, cw, web)
+    llm.on_usage = count
     t0 = time.time()
     try:
         text = llm.complete(body.get("system") or "Ты полезный помощник.", body.get("prompt") or "", int(body.get("max_tokens") or 2000))
     except Exception as e:  # noqa: BLE001
         raise HTTPException(400, S.friendly_error(e))
     sec = round(time.time() - t0, 1)
-    inp = S.USAGE["input"] - before["input"] + S.USAGE["cache_read"] - before["cache_read"]
-    out = S.USAGE["output"] - before["output"]
-    cost = S.SPEND.cost(S.load_settings()["prices"], llm.model, S.USAGE["input"] - before["input"], out,
-                        S.USAGE["cache_read"] - before["cache_read"], S.USAGE["cache_write"] - before["cache_write"], 0) if hasattr(S.SPEND, "cost") else 0
+    inp, out = mine["i"] + mine["cr"], mine["o"]
+    cost = S.SPEND.cost(S.load_settings()["prices"], llm.model, mine["i"], out, mine["cr"], mine["cw"], 0)
     run = {"ts": time.time(), "model": llm.model, "seconds": sec, "input": inp, "output": out, "cost": cost, "chars": len(text),
            "prompt": (body.get("prompt") or "")[:300], "label": body.get("label", "")}
     d = _lab_load()
@@ -456,9 +603,9 @@ def ailab_run(body: dict):
 
 
 @router.post("/api/ailab/judge")
-def ailab_judge(body: dict):
+def ailab_judge(body: dict, request: Request):
     """Оценка качества: модель-судья сравнивает ответы по критериям и ставит баллы."""
-    _lab_auth(body.get("token"))
+    _lab_auth(request)
     answers = body.get("answers") or []
     crit = body.get("criteria") or "точность, полнота, язык без штампов, соответствие заданию"
     prompt = (f"Задание:\n{body.get('task', '')}\n\nКритерии: {crit}\n\n" +
@@ -472,8 +619,8 @@ def ailab_judge(body: dict):
 
 
 @router.post("/api/ailab/save")
-def ailab_save(body: dict):
-    d = _lab_auth(body.get("token"))
+def ailab_save(body: dict, request: Request):
+    d = _lab_auth(request)
     kind = "scenarios" if body.get("kind") == "scenario" else "configs"
     item = body.get("item") or {}
     item["name"] = str(item.get("name") or "Без названия")[:80]
@@ -483,13 +630,73 @@ def ailab_save(body: dict):
 
 
 @router.post("/api/ailab/apply")
-def ailab_apply(body: dict):
-    """Лучшую конфигурацию можно сделать рабочей: модель для задачи (план, текст, код, отчёт...)."""
-    _lab_auth(body.get("token"))
-    s = S.load_settings()
-    task, model = body.get("task"), str(body.get("model") or "").strip()
-    if task not in s["task_models"] or not model:
-        raise HTTPException(400, "Не указана задача или модель")
-    s["task_models"][task] = model
-    S.write_settings(s)
-    return {"ok": True}
+def ailab_apply(body: dict, request: Request):
+    """С версии 2.1 модель в приложении одна (Claude Opus 5.5), поэтому сделать рабочей другую модель нельзя."""
+    _lab_auth(request)
+    raise HTTPException(400, "В приложении одна модель для всех задач: Claude Opus 5.5. Лаборатория остаётся для сравнения промптов.")
+
+
+# ---------- QA-01: вычитка орфографии моделью по кнопке ----------
+PROOF_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["items"], "properties": {"items": {"type": "array", "items": {
+    "type": "object", "additionalProperties": False, "required": ["where", "wrong", "right", "why"],
+    "properties": {"where": {"type": "string"}, "wrong": {"type": "string"}, "right": {"type": "string"}, "why": {"type": "string"}}}}}}
+
+
+def _proof_texts(kind, did):
+    if kind == "project":
+        p = S.load_project(did)
+        items = tu.parse_plan(p.get("plan", ""))
+        return p, [(i["heading"], p["sections"].get(i["heading"], "")) for i in tu.writable(items) if i["kind"] not in ("sources",)]
+    lab = S.load_lab(did)
+    return lab, [("Отчёт", lab.get("report", ""))]
+
+
+@router.post("/api/proofread")
+def proofread(body: dict):
+    """Кусками до ~12 000 знаков. Каждая правка проверяется: неверный фрагмент должен реально быть в тексте раздела."""
+    kind, did = body.get("kind"), body.get("id")
+    obj, texts = _proof_texts(kind, did)
+    texts = [(h, t) for h, t in texts if (t or "").strip()]
+    chunks, cur = [], ""
+    for h, t in texts:
+        piece = f"[[{h}]]\n{t}\n\n"
+        if cur and len(cur) + len(piece) > 12000:
+            chunks.append(cur)
+            cur = ""
+        cur += piece
+    if cur:
+        chunks.append(cur)
+    doc = ("project", did, _title("project", obj)) if kind == "project" else ("lab", did, S.lab_name(obj))
+    llm = S.make_llm(task="proofread", doc=doc)
+    found = []
+    by = dict(texts)
+    for ch in chunks:
+        try:
+            r = llm.complete_json("Ты внимательный корректор русского текста. Отвечаешь строго JSON.", prompts.fill(prompts.get("proofread"), text=ch),
+                                  PROOF_SCHEMA, 6000)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, S.friendly_error(e))
+        for it in (r or {}).get("items") or []:
+            w, rt = (it.get("wrong") or "").strip(), (it.get("right") or "").strip()
+            where = it.get("where", "").strip("[] ")
+            if w and rt and w != rt and where in by and w in by[where]:
+                found.append({"where": where, "wrong": w, "right": rt, "why": it.get("why", "")})
+    return {"items": found, "chunks": len(chunks)}
+
+
+@router.post("/api/proofread/apply")
+def proofread_apply(body: dict):
+    kind, did = body.get("kind"), body.get("id")
+    obj, _ = _proof_texts(kind, did)
+    n = 0
+    for it in body.get("items") or []:
+        where, w, rt = it.get("where"), it.get("wrong", ""), it.get("right", "")
+        if kind == "project" and where in obj["sections"] and w in obj["sections"][where]:
+            S.HIST.add("project", did, f"sections:{where}", obj["sections"][where], "до вычитки")
+            obj["sections"][where] = obj["sections"][where].replace(w, rt, 1)
+            n += 1
+        elif kind == "lab" and w in (obj.get("report") or ""):
+            obj["report"] = obj["report"].replace(w, rt, 1)
+            n += 1
+    (S.save_project if kind == "project" else S.save_lab)(obj)
+    return {"applied": n}

@@ -39,8 +39,7 @@ class LLM:
 
     # ---------- OpenAI-совместимый шлюз ----------
     def _openai_url(self):
-        base = (self.base_url or "https://api.openai.com/v1").rstrip("/")
-        return base + ("/chat/completions" if base.endswith("/v1") or "/v1/" in base + "/" else "/v1/chat/completions")
+        return openai_url(self.base_url)
 
     def _openai_stream(self, system, prompt, max_tokens):
         sys_text = "\n\n".join(x for x in system if x) if isinstance(system, (tuple, list)) else system
@@ -127,6 +126,7 @@ class LLM:
                 self._track_numbers(inp, int(sent / 3.0), 0, 0, 0)
 
     pdf_resolver = None  # сервер ставит функцию id -> (pdf в base64 или None, текст методички)
+    NO_DOCS = set()  # адреса шлюзов, которые не принимают PDF-документы и цитаты: шлём текст
 
     def _attach_pdf(self, system, prompt):
         """Метки ⟦PDF:id⟧ в системном промпте: вынимаем их и кладём PDF документами в первое сообщение.
@@ -138,7 +138,7 @@ class LLM:
         docs, repl = [], {}
         for pid in marks:
             b64, text = (LLM.pdf_resolver(pid) if LLM.pdf_resolver else (None, ""))
-            if b64 and self.api_format != "openai":
+            if b64 and self.api_format != "openai" and self.base_url not in LLM.NO_DOCS:
                 repl[pid] = ""
                 docs.append({"type": "document", "title": "Методичка", "source": {"type": "base64", "media_type": "application/pdf", "data": b64}})
             else:
@@ -159,6 +159,19 @@ class LLM:
         return system, msgs
 
     def _stream_once(self, system, prompt, max_tokens=8000, extra=None):
+        started = False
+        try:
+            for piece in self._stream_core(system, prompt, max_tokens, extra):
+                started = True
+                yield piece
+        except anthropic.BadRequestError as e:
+            # шлюз (например OctavApi) может не знать PDF-документы: один раз запоминаем и повторяем с текстом
+            if started or self.base_url in LLM.NO_DOCS or not self.base_url or not re.search(r"document|pdf|citation", str(e), re.I):
+                raise
+            LLM.NO_DOCS.add(self.base_url)
+            yield from self._stream_core(system, prompt, max_tokens, extra)
+
+    def _stream_core(self, system, prompt, max_tokens=8000, extra=None):
         self.truncated = False
         system, prompt = self._attach_pdf(system, prompt)
         if self.api_format == "openai":
@@ -218,17 +231,32 @@ class LLM:
         tools[0]["max_uses"] = max_uses
         messages = [{"role": "user", "content": prompt}]
         sources = {}
+        final = []
         for _ in range(6):  # pause_turn: сервер может прервать длинный поиск, продолжаем
+            # SRC-02 бэклога: текст модели перед поиском («I'll search for real sources now», «Сейчас поищу») в работу
+            # не идёт. Текстовые блоки копятся, и любой следующий за ними поиск их сбрасывает: остаётся только ответ
+            held, cur = [], None
             with self.client.messages.stream(
                 model=self.model, max_tokens=max_tokens,
                 system=[{"type": "text", "text": system}],
                 tools=tools, messages=messages,
             ) as s:
-                for text in s.text_stream:
+                for ev in s:
                     if is_cancelled():
                         raise Cancelled("Остановлено")
-                    yield text
+                    et = getattr(ev, "type", "")
+                    if et == "content_block_start":
+                        bt = getattr(ev.content_block, "type", "")
+                        if bt != "text":
+                            held = []
+                        cur = [] if bt == "text" else None
+                    elif et == "content_block_delta" and cur is not None and getattr(ev.delta, "type", "") == "text_delta":
+                        cur.append(ev.delta.text)
+                    elif et == "content_block_stop" and cur is not None:
+                        held.append("".join(cur))
+                        cur = None
                 msg = s.get_final_message()
+            final = held
             self._track(msg.usage)
             for b in msg.content:
                 t = getattr(b, "type", "")
@@ -244,6 +272,9 @@ class LLM:
             if msg.stop_reason != "pause_turn":
                 break
             messages = messages + [{"role": "assistant", "content": [b.model_dump(exclude_none=True) for b in msg.content]}]
+        answer = tu_strip_service("".join(final))
+        if answer:
+            yield answer
         if sources:
             yield "\n\n=== ИСТОЧНИКИ ===\n" + "\n".join(f"{t} | {u}" for u, t in list(sources.items())[:15])
 
@@ -256,8 +287,17 @@ class LLM:
         key = (self.api_format, self.base_url, self.model)
         if self.api_format == "anthropic" and key not in LLM.NO_SCHEMA:
             try:
-                text = "".join(self._stream_once(system, prompt, max_tokens,
-                                                 extra={"output_config": {"format": {"type": "json_schema", "schema": schema}}}))
+                try:
+                    text = "".join(self._stream_once(system, prompt, max_tokens,
+                                                     extra={"output_config": {"format": {"type": "json_schema", "schema": schema}}}))
+                except Exception as e:  # noqa: BLE001
+                    fb = getattr(self, "fallback_model", "")
+                    if not fb or fb == self.model or not _is_model_error(e):
+                        raise
+                    self.fell_back = f"{self.model} недоступна, использована {fb}"  # резерв задан явно, причина в журнале
+                    self.model = fb
+                    text = "".join(self._stream_once(system, prompt, max_tokens,
+                                                     extra={"output_config": {"format": {"type": "json_schema", "schema": schema}}}))
                 self.json_strict = True
                 return json.loads(text)
             except anthropic.BadRequestError as e:
@@ -276,8 +316,17 @@ class LLM:
     def cite(self, system, doc_text, title, prompt, max_tokens=6000, pdf_b64=None):
         """Ответ по документу с дословными цитатами. Возвращает [(текст, [цитаты])].
         Для OpenAI-шлюза цитат нет: один кусок со всем ответом."""
-        if self.api_format == "openai":
+        if self.api_format == "openai" or self.base_url in LLM.NO_DOCS:
             return [(self.complete(system, f"Документ «{title}»:\n{doc_text}\n\n{prompt}", max_tokens), [])]
+        try:
+            return self._cite(system, doc_text, title, prompt, max_tokens, pdf_b64)
+        except anthropic.BadRequestError as e:
+            if not self.base_url or not re.search(r"document|pdf|citation", str(e), re.I):
+                raise
+            LLM.NO_DOCS.add(self.base_url)
+            return [(self.complete(system, f"Документ «{title}»:\n{doc_text}\n\n{prompt}", max_tokens), [])]
+
+    def _cite(self, system, doc_text, title, prompt, max_tokens, pdf_b64):
         if pdf_b64:
             doc = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": pdf_b64}}
         else:
@@ -386,10 +435,53 @@ def _is_model_error(e):
     return False
 
 
+SERVICE_RE = re.compile(
+    r"^\s*(?:I['’]ll|I will|I'm going to|Let me|Now (?:I|let)|I need to|I['’]ve|I have (?:found|searched|gathered)|Based on (?:my|the) "
+    r"(?:search|research|results)|Here (?:is|are)|Here['’]s|I found|Searching|Okay|OK,|Sure|Great|Сейчас (?:поищу|найду|соберу)|"
+    r"Давайте (?:поищем|найдём)|Я (?:поищу|найду|соберу|выполню поиск)|Теперь (?:поищу|найду)|Выполняю поиск|Ищу )[^\n]*\n?",
+    re.I | re.M)
+
+
+def tu_strip_service(text):
+    """Служебные фразы модели в начале ответа и отдельными строками: «I'll search for real sources now.» и т.п."""
+    out = text
+    for _ in range(3):
+        new = SERVICE_RE.sub("", out.lstrip(), count=1) if SERVICE_RE.match(out.lstrip()) else out
+        if new == out:
+            break
+        out = new
+    # отдельные английские служебные строки внутри русского текста
+    lines = [ln for ln in out.split("\n") if not (SERVICE_RE.match(ln) and not re.search(r"[а-яё]", ln, re.I))]
+    return "\n".join(lines).strip()
+
+
+def openai_url(base):
+    """Адрес запроса OpenAI-совместимого шлюза из того, что вписал пользователь (P1-04 аудита):
+    хост, хост/v1, хост/v1/chat/completions, с косой чертой в конце или без. Готовый адрес не удлиняется повторно."""
+    b = (base or "https://api.openai.com/v1").strip().rstrip("/")
+    if b.endswith("/chat/completions"):
+        return b
+    if re.search(r"/v\d+(beta)?$", b) or b.endswith("/openai"):
+        return b + "/chat/completions"
+    return b + "/v1/chat/completions"
+
+
 def friendly_error(e):
     s = str(e)
     if isinstance(e, Cancelled):
         return "Остановлено"
+    low = s.lower()
+    if "send your octava api key" in low or re.search(r"\b2001\b", s) and "octava" in low:
+        return "OctavApi не получил ключ: поле ключа пустое. Вставь ключ из раздела «Ключи» в «Настройках»."
+    if "octava" in low or re.search(r"\b(2000|2001|5002|5003)\b", s):
+        if "revoked" in low:
+            return "Ключ OctavApi отозван в кабинете. Вставь действующий ключ."
+        if "not accepted" in low or re.search(r"\b2001\b", s):
+            return "OctavApi не принял ключ: лишний пробел или вставлен промокод вместо ключа. Промокод активируется только в кабинете."
+        if re.search(r"\b2000\b", s):
+            return "OctavApi не знает такой ID модели. В «Настройках» нажми «Проверить ключ»: приложение само найдёт ID Claude Opus 5.5."
+        if re.search(r"\b500[23]\b", s):
+            return "OctavApi временно перегружен. Повтори через несколько секунд, готовые разделы сохранены."
     if isinstance(e, GatewayError):
         t = e.text.lower()
         if "web search" in t:

@@ -305,116 +305,222 @@ def _layout(boxes, rels, er_mode=False, max_row=4, hgap=60 * S):
                     xs = [pos[m] for m in nb[n] if m in pos]
                     return sum(xs) / len(xs) if xs else rows[i].index(n)
                 rows[i].sort(key=key)
-    ri = {n: (i, j) for i, row in enumerate(rows) for j, n in enumerate(row)}
-    # стороны подключения
-    plan = []
-    for r in edges:
-        a, b = r["from"], r["to"]
-        (ra, ca), (rb, cb) = ri[a], ri[b]
-        if ra == rb and abs(ca - cb) == 1:
-            sa, sb = ("R", "L") if ca < cb else ("L", "R")
-            plan.append([r, sa, sb, "side"])
-        elif ra == rb:
-            plan.append([r, "T", "T", "over"])
-        elif ra < rb:
-            plan.append([r, "B", "T", "down" if rb - ra == 1 else "skip"])
-        else:
-            plan.append([r, "T", "B", "up" if ra - rb == 1 else "skip"])
-    # полосы в промежутках между рядами: gap i лежит над рядом i
-    gap_use = {i: 0 for i in range(len(rows) + 1)}
-    for e in plan:
-        r, sa, sb, mode = e
-        ra, rb = ri[r["from"]][0], ri[r["to"]][0]
-        if mode == "over":
-            gap_use[ra] += 1
-        elif mode in ("down", "up"):
-            gap_use[max(ra, rb)] += 1
-        elif mode == "skip":
-            gap_use[min(ra, rb) + 1] += 1
-            gap_use[max(ra, rb)] += 1
-    n_skip = sum(1 for e in plan if e[3] == "skip")
-    margin = 40 * S
-    left = margin + n_skip * 18 * S
-    gaps = [max(64 * S, 60 * S + gap_use[i] * 16 * S) for i in range(len(rows) + 1)]
-    gaps[0] = margin + gap_use[0] * 16 * S
-    gaps[-1] = margin
-    widths = [sum(by[n]["w"] for n in row) + hgap * (len(row) - 1) for row in rows]
-    W = int(left + max(widths or [0]) + margin)
-    y = gaps[0]
-    row_y = []
-    for i, row in enumerate(rows):
-        x = left + (max(widths) - widths[i]) / 2
-        h = max(by[n]["h"] for n in row)
-        row_y.append((y, h))
-        for n in row:
-            by[n]["x"], by[n]["y"] = x, y
-            x += by[n]["w"] + hgap
-        y += h + gaps[i + 1]
-    H = int(y - gaps[-1] + margin)
-    # порты: равномерно по стороне, порядок по положению второго конца
-    ports = {}
-    for idx, (r, sa, sb, mode) in enumerate(plan):
-        for end, side, other in (("from", sa, r["to"]), ("to", sb, r["from"])):
-            o = by[other]
-            k = (o["x"] + o["w"] / 2) if side in "TB" else (o["y"] + o["h"] / 2)
-            ports.setdefault((r[end], side), []).append((k, idx, end))
-    pt = {}
-    for (n, side), lst in ports.items():
-        b = by[n]
-        lst.sort()
-        cnt = len(lst)
-        for j, (_, idx, end) in enumerate(lst):
-            f = (j + 1) / (cnt + 1)
-            if side == "T":
-                p = (b["x"] + b["w"] * f, b["y"])
-            elif side == "B":
-                p = (b["x"] + b["w"] * f, b["y"] + b["h"])
-            elif side == "L":
-                p = (b["x"], b["y"] + 30 * S + (min(b["h"], by[n]["h"]) - 30 * S) * f)
-            else:
-                p = (b["x"] + b["w"], b["y"] + 30 * S + (b["h"] - 30 * S) * f)
-            pt[(idx, end)] = p
-    # маршруты
-    lanes = {i: 0 for i in range(len(gaps))}
+    def layer_cross(rows):
+        """Пересечения рёбер между соседними рядами по порядку блоков (классический подсчёт для двух слоёв)."""
+        pos = {n: (i, j) for i, row in enumerate(rows) for j, n in enumerate(row)}
+        tot = 0
+        for i in range(len(rows) - 1):
+            es = [(pos[r["from"]][1], pos[r["to"]][1]) if pos[r["from"]][0] == i else (pos[r["to"]][1], pos[r["from"]][1])
+                  for r in edges if {pos[r["from"]][0], pos[r["to"]][0]} == {i, i + 1}]
+            tot += sum(1 for x in range(len(es)) for y in range(x + 1, len(es))
+                       if (es[x][0] - es[y][0]) * (es[x][1] - es[y][1]) < 0)
+        return tot
 
-    def lane(i):
-        lanes[i] += 1
-        if i == 0:
-            return row_y[0][0] - 24 * S - (lanes[i] - 1) * 16 * S
-        return row_y[i - 1][0] + row_y[i - 1][1] + 30 * S + (lanes[i] - 1) * 16 * S
-    paths = []
-    skip_k = 0
-    for idx, (r, sa, sb, mode) in enumerate(plan):
-        p1, p2 = pt[(idx, "from")], pt[(idx, "to")]
-        ra, rb = ri[r["from"]][0], ri[r["to"]][0]
-        if mode == "side":
-            if abs(p1[1] - p2[1]) < 3 * S:
-                path = [p1, (p2[0], p1[1])]
+    def transpose(rows):
+        """DIAG-01: меняем местами соседей в ряду, пока это уменьшает пересечения."""
+        rows = [list(r) for r in rows]
+        best = layer_cross(rows)
+        for _ in range(6):
+            better = False
+            for row in rows:
+                for j in range(len(row) - 1):
+                    row[j], row[j + 1] = row[j + 1], row[j]
+                    c = layer_cross(rows)
+                    if c < best:
+                        best, better = c, True
+                    else:
+                        row[j], row[j + 1] = row[j + 1], row[j]
+            if not better:
+                break
+        return rows
+
+    def route(rows):
+        ri = {n: (i, j) for i, row in enumerate(rows) for j, n in enumerate(row)}
+        # стороны подключения
+        plan = []
+        for r in edges:
+            a, b = r["from"], r["to"]
+            (ra, ca), (rb, cb) = ri[a], ri[b]
+            if ra == rb and abs(ca - cb) == 1:
+                sa, sb = ("R", "L") if ca < cb else ("L", "R")
+                plan.append([r, sa, sb, "side"])
+            elif ra == rb:
+                plan.append([r, "T", "T", "over"])
+            elif ra < rb:
+                plan.append([r, "B", "T", "down" if rb - ra == 1 else "skip"])
             else:
-                mx = (p1[0] + p2[0]) / 2
-                path = [p1, (mx, p1[1]), (mx, p2[1]), p2]
-        elif mode == "over":
-            ly = lane(ra)
-            path = [p1, (p1[0], ly), (p2[0], ly), p2]
-        elif mode in ("down", "up"):
-            if 2 < abs(p1[0] - p2[0]) < 24 * S:
-                mx = (p1[0] + p2[0]) / 2
-                A, B = by[r["from"]], by[r["to"]]
-                if A["x"] + 10 * S < mx < A["x"] + A["w"] - 10 * S and B["x"] + 10 * S < mx < B["x"] + B["w"] - 10 * S:
-                    p1, p2 = (mx, p1[1]), (mx, p2[1])
-            ly = lane(max(ra, rb))
-            path = [p1] if abs(p1[0] - p2[0]) < 2 else [p1, (p1[0], ly), (p2[0], ly)]
-            path.append(p2)
-        else:
-            skip_k += 1
-            cx = left - skip_k * 18 * S
-            if ra < rb:
-                l1, l2 = lane(ra + 1), lane(rb)
+                plan.append([r, "T", "B", "up" if ra - rb == 1 else "skip"])
+        # полосы в промежутках между рядами: gap i лежит над рядом i
+        gap_use = {i: 0 for i in range(len(rows) + 1)}
+        for e in plan:
+            r, sa, sb, mode = e
+            ra, rb = ri[r["from"]][0], ri[r["to"]][0]
+            if mode == "over":
+                gap_use[ra] += 1
+            elif mode in ("down", "up"):
+                gap_use[max(ra, rb)] += 1
+            elif mode == "skip":
+                gap_use[min(ra, rb) + 1] += 1
+                gap_use[max(ra, rb)] += 1
+        n_skip = sum(1 for e in plan if e[3] == "skip")
+        margin = 40 * S
+        left = margin + n_skip * 18 * S
+        gaps = [max(64 * S, 60 * S + gap_use[i] * 16 * S) for i in range(len(rows) + 1)]
+        gaps[0] = margin + gap_use[0] * 16 * S
+        gaps[-1] = margin
+        widths = [sum(by[n]["w"] for n in row) + hgap * (len(row) - 1) for row in rows]
+        W = int(left + max(widths or [0]) + margin)
+        y = gaps[0]
+        row_y = []
+        for i, row in enumerate(rows):
+            x = left + (max(widths) - widths[i]) / 2
+            h = max(by[n]["h"] for n in row)
+            row_y.append((y, h))
+            for n in row:
+                by[n]["x"], by[n]["y"] = x, y
+                x += by[n]["w"] + hgap
+            y += h + gaps[i + 1]
+        H = int(y - gaps[-1] + margin)
+        # порты: равномерно по стороне, порядок по положению второго конца
+        ports = {}
+        for idx, (r, sa, sb, mode) in enumerate(plan):
+            for end, side, other in (("from", sa, r["to"]), ("to", sb, r["from"])):
+                o = by[other]
+                k = (o["x"] + o["w"] / 2) if side in "TB" else (o["y"] + o["h"] / 2)
+                if mode == "skip":
+                    k = -1e9 - idx  # обходная линия уходит влево, ей крайний левый порт: иначе она пересечёт соседние
+
+                ports.setdefault((r[end], side), []).append((k, idx, end))
+        pt = {}
+        for (n, side), lst in ports.items():
+            b = by[n]
+            lst.sort()
+            cnt = len(lst)
+            for j, (_, idx, end) in enumerate(lst):
+                f = (j + 1) / (cnt + 1)
+                if side == "T":
+                    p = (b["x"] + b["w"] * f, b["y"])
+                elif side == "B":
+                    p = (b["x"] + b["w"] * f, b["y"] + b["h"])
+                elif side == "L":
+                    p = (b["x"], b["y"] + 30 * S + (min(b["h"], by[n]["h"]) - 30 * S) * f)
+                else:
+                    p = (b["x"] + b["w"], b["y"] + 30 * S + (b["h"] - 30 * S) * f)
+                pt[(idx, end)] = p
+        # маршруты
+        lanes = {i: 0 for i in range(len(gaps))}
+
+        def lane(i):
+            lanes[i] += 1
+            if i == 0:
+                return row_y[0][0] - 24 * S - (lanes[i] - 1) * 16 * S
+            return row_y[i - 1][0] + row_y[i - 1][1] + 30 * S + (lanes[i] - 1) * 16 * S
+        paths = []
+        skip_k = 0
+        # обходные линии получают полосы последними, ближе к целевому ряду: так они не режут обычные связи
+        order = [i for i, e in enumerate(plan) if e[3] != "skip"] + [i for i, e in enumerate(plan) if e[3] == "skip"]
+        for idx in order:
+            r, sa, sb, mode = plan[idx]
+            p1, p2 = pt[(idx, "from")], pt[(idx, "to")]
+            ra, rb = ri[r["from"]][0], ri[r["to"]][0]
+            if mode == "side":
+                if abs(p1[1] - p2[1]) < 3 * S:
+                    path = [p1, (p2[0], p1[1])]
+                else:
+                    mx = (p1[0] + p2[0]) / 2
+                    path = [p1, (mx, p1[1]), (mx, p2[1]), p2]
+            elif mode == "over":
+                ly = lane(ra)
+                path = [p1, (p1[0], ly), (p2[0], ly), p2]
+            elif mode in ("down", "up"):
+                if 2 < abs(p1[0] - p2[0]) < 24 * S:
+                    mx = (p1[0] + p2[0]) / 2
+                    A, B = by[r["from"]], by[r["to"]]
+                    if A["x"] + 10 * S < mx < A["x"] + A["w"] - 10 * S and B["x"] + 10 * S < mx < B["x"] + B["w"] - 10 * S:
+                        p1, p2 = (mx, p1[1]), (mx, p2[1])
+                ly = lane(max(ra, rb))
+                path = [p1] if abs(p1[0] - p2[0]) < 2 else [p1, (p1[0], ly), (p2[0], ly)]
+                path.append(p2)
             else:
-                l1, l2 = lane(ra), lane(rb + 1)
-            path = [p1, (p1[0], l1), (cx, l1), (cx, l2), (p2[0], l2), p2]
-        paths.append((r, path))
+                skip_k += 1
+                cx = left - skip_k * 18 * S
+                if ra < rb:
+                    l1, l2 = lane(ra + 1), lane(rb)
+                else:
+                    l1, l2 = lane(ra), lane(rb + 1)
+                path = [p1, (p1[0], l1), (cx, l1), (cx, l2), (p2[0], l2), p2]
+            paths.append((r, path))
+        return W, H, paths
+
+    # DIAG-01: несколько вариантов порядка, берём тот, где у готовых линий меньше пересечений и наездов на блоки
+    cands = [rows, transpose(rows), transpose([list(reversed(r)) for r in rows])]
+    best = None
+    for cand in cands:
+        snap = {n: (by[n].get("x"), by[n].get("y")) for n in names}
+        W, H, paths = route(cand)
+        g = geometry(paths, [by[n] for n in names])
+        score = g["crossings"] * 10 + g["through"] * 40 + g["overlap"] * 100
+        if best is None or score < best[0]:
+            best = (score, W, H, paths, {n: (by[n]["x"], by[n]["y"]) for n in names}, g)
+        for n, (x, y) in snap.items():
+            if x is not None:
+                by[n]["x"], by[n]["y"] = x, y
+    _, W, H, paths, xy, g = best
+    for n, (x, y) in xy.items():
+        by[n]["x"], by[n]["y"] = x, y
+    LAST_GEOMETRY.clear()
+    LAST_GEOMETRY.update(g)
     return W, H, paths
+
+
+LAST_GEOMETRY = {}
+
+
+def _segs(path):
+    return [(path[i], path[i + 1]) for i in range(len(path) - 1)]
+
+
+def _cross(s1, s2):
+    """Пересекаются ли два отрезка во внутренних точках (общие концы и касания не считаются)."""
+    (x1, y1), (x2, y2) = s1
+    (x3, y3), (x4, y4) = s2
+    d = (x2 - x1) * (y4 - y3) - (y2 - y1) * (x4 - x3)
+    if abs(d) < 1e-9:
+        return False
+    t = ((x3 - x1) * (y4 - y3) - (y3 - y1) * (x4 - x3)) / d
+    u = ((x3 - x1) * (y2 - y1) - (y3 - y1) * (x2 - x1)) / d
+    eps = 0.02
+    return eps < t < 1 - eps and eps < u < 1 - eps
+
+
+def _hits_box(seg, b, pad=2):
+    """Отрезок заходит внутрь прямоугольника блока (по краю и в порту можно)."""
+    (x1, y1), (x2, y2) = seg
+    L, T, R, B = b["x"] + pad, b["y"] + pad, b["x"] + b["w"] - pad, b["y"] + b["h"] - pad
+    if abs(x1 - x2) < 1e-6:  # вертикальный
+        return L < x1 < R and max(min(y1, y2), T) < min(max(y1, y2), B)
+    if abs(y1 - y2) < 1e-6:  # горизонтальный
+        return T < y1 < B and max(min(x1, x2), L) < min(max(x1, x2), R)
+    return False
+
+
+def geometry(paths, boxes):
+    """DIAG-01: проверка готовой схемы. crossings: пересечения линий разных связей; through: линия проходит
+    сквозь чужой блок; overlap: блоки налезают друг на друга."""
+    segs = [(k, sg) for k, (_, p) in enumerate(paths) for sg in _segs(p)]
+    crossings = sum(1 for i in range(len(segs)) for j in range(i + 1, len(segs))
+                    if segs[i][0] != segs[j][0] and _cross(segs[i][1], segs[j][1]))
+    through = 0
+    for k, (r, p) in enumerate(paths):
+        ends = {r.get("from"), r.get("to")}
+        for b in boxes:
+            if b["name"] in ends:
+                continue
+            through += sum(1 for sg in _segs(p) if _hits_box(sg, b))
+    overlap = sum(1 for i in range(len(boxes)) for j in range(i + 1, len(boxes))
+                  if boxes[i]["x"] < boxes[j]["x"] + boxes[j]["w"] and boxes[j]["x"] < boxes[i]["x"] + boxes[i]["w"]
+                  and boxes[i]["y"] < boxes[j]["y"] + boxes[j]["h"] and boxes[j]["y"] < boxes[i]["y"] + boxes[i]["h"])
+    return {"crossings": crossings, "through": through, "overlap": overlap}
 
 
 def _edge_point(b, tx, ty):

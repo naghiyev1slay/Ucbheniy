@@ -7,6 +7,24 @@ SHOTS_DIR = DATA_DIR / "shots"
 SHOTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
+RUN_ACK_TEXT = ("RUN_ACK: Код запускается на твоём компьютере с твоими правами. Это не песочница: приложение ограничивает память, "
+                "число процессов и время работы, а в защитном режиме запрещает Python-программе сеть, запуск других программ и "
+                "доступ к файлам вне её папки. Код, который намеренно обходит защиту, всё равно может навредить. "
+                "Запускай только код, который понимаешь или который написал Claude по твоему заданию.")
+
+
+def need_run_ack(body):
+    """Перед первым запуском кода пользователь подтверждает, что понимает риск (пункт P1-01 аудита)."""
+    s = load_settings()
+    if s["code"].get("run_ack"):
+        return
+    if (body or {}).get("ack"):
+        s["code"]["run_ack"] = True
+        write_settings(s)
+        return
+    raise HTTPException(428, RUN_ACK_TEXT)
+
+
 def run_code(kind, did, files, language, stdin, timeout=20):
     """Запуск Python или C#: консоль рисуется картинкой, у программы с окном снимается само окно."""
     lang = codetools.lang_of(files, language)
@@ -32,6 +50,7 @@ def run_code(kind, did, files, language, stdin, timeout=20):
 
 @app.post("/api/labs/{lid}/run")
 def lab_run(lid: str, body: dict):
+    need_run_ack(body)
     lab = load_lab(lid)
     stdin = body.get("stdin", "")
     if stdin and not stdin.endswith("\n"):
@@ -50,6 +69,12 @@ def lab_run(lid: str, body: dict):
         lab = load_lab(lid)
         lab["last_input"] = body.get("stdin", "")
         lab["last_run"] = {"ok": r["ok"], "stdout": r["stdout"][-4000:], "stderr": r.get("stderr", "")[-1500:], "ts": time.time()}
+        # LAB-03: удачный запуск сам кладёт снимок и графики в отчёт. Прошлые автоснимки заменяются, добавленные вручную остаются
+        if r["ok"] and lab["options"].get("auto_shots", True) and lab["options"].get("report", True):
+            auto = [{"file": name, "caption": "Окно программы" if r.get("window") else "Результат работы программы", "auto": True}]
+            auto += [{"file": pn, "caption": f"График {i + 1}" if len(plot_names) > 1 else "График", "auto": True} for i, pn in enumerate(plot_names)]
+            lab["shots"] = [s for s in lab.get("shots") or [] if not s.get("auto")] + auto
+            r["auto_added"] = len(auto)
         save_lab(lab)
     return r | {"shot": name}
 
@@ -57,6 +82,7 @@ def lab_run(lid: str, body: dict):
 @app.post("/api/projects/{pid}/run")
 def project_run(pid: str, body: dict):
     """Программа курсового: запуск, снимок окна или консоли. Снимок потом ставится вместо нужной заглушки рисунка."""
+    need_run_ack(body)
     p = load_project(pid)
     if not p.get("files"):
         raise HTTPException(400, "В работе нет программы")
@@ -83,6 +109,7 @@ def _code_obj(kind, did):
 @app.post("/api/code/{kind}/{did}/trace")
 def code_trace(kind: str, did: str, body: dict):
     """Визуальный отладчик: значения переменных по шагам (только Python)."""
+    need_run_ack(body)
     _, files, lang, _, _ = _code_obj(kind, did)
     if codetools.lang_of(files, lang) != "python":
         raise HTTPException(400, "Пошаговое выполнение работает для Python")
@@ -104,6 +131,7 @@ def _norm_out(t):
 @app.post("/api/code/{kind}/{did}/tests")
 def code_tests(kind: str, did: str, body: dict = Body(default={})):
     """Таблица тестирования: тест-кейсы придумывает модель, а фактический результат даёт настоящий запуск."""
+    need_run_ack(body)
     obj, files, lang, task, doc = _code_obj(kind, did)
     lang = codetools.lang_of(files, lang)
     if lang not in ("python", "csharp"):
@@ -270,9 +298,7 @@ def lab_pip(lid: str, body: dict):
 @app.post("/api/labs/{lid}/datafile")
 async def lab_datafile(lid: str, file: UploadFile = File(...)):
     """Файл с исходными данными из задания кладётся рядом с программой при запуске, но не попадает в листинг."""
-    data = await file.read()
-    if len(data) > 2 * 1024 * 1024:
-        raise HTTPException(400, "Файл данных больше 2 МБ")
+    data = await read_limited(file, "data")
     for enc in ("utf-8-sig", "cp1251"):
         try:
             text = data.decode(enc)

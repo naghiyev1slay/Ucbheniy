@@ -7,17 +7,23 @@
 async def ocr(files: list[UploadFile] = File(...)):
     import base64
     from PIL import Image
+    heif = True
     try:
         import pillow_heif
         pillow_heif.register_heif_opener()
     except Exception:  # noqa: BLE001
-        pass
+        heif = False
     blocks = []
+    total = 0
     for f in files[:10]:
-        data = await f.read()
+        total += check_upload(f, "image")
+        if total > UPLOAD_LIMITS["ocr_total"][0]:
+            raise HTTPException(413, f"Фото вместе весят больше {UPLOAD_LIMITS['ocr_total'][0] // MB} МБ. Распознай их в несколько заходов.")
+    for f in files[:10]:
         try:
             from PIL import ImageOps
-            im = Image.open(io.BytesIO(data))
+            f.file.seek(0)
+            im = Image.open(f.file)  # с диска, без копии в памяти; сверхбольшие картинки Pillow отклоняет сам
             im = ImageOps.exif_transpose(im)  # вертикальное фото с iPhone не уходит к модели боком
             im = im.convert("RGB")
             im.thumbnail((1800, 1800))
@@ -26,6 +32,9 @@ async def ocr(files: list[UploadFile] = File(...)):
             blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                        "data": base64.b64encode(bio.getvalue()).decode()}})
         except Exception:  # noqa: BLE001
+            if not heif and (f.filename or "").lower().endswith((".heic", ".heif")):
+                raise HTTPException(400, f"«{f.filename}» в формате HEIC, а библиотека pillow-heif не установлена. Запусти START.bat "
+                                         "(или start.sh на Mac) ещё раз или пришли фото в JPG или PNG.")
             raise HTTPException(400, f"Не удалось открыть «{f.filename}». Пришли фото в JPG или PNG.")
     blocks.append({"type": "text", "text": prompts.get("ocr")})
     try:

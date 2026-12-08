@@ -18,11 +18,13 @@ def stamps(body: dict):
 def clean(body: dict):
     """Применяет стоп-слова, замены, тире и кавычки из настроек. force=true работает даже при выключенной автоочистке."""
     f = load_settings()["filter"]
-    text = body.get("text", "")
+    raw = body.get("text", "")
+    import llm as _llm
+    text = _llm.tu_strip_service(raw)  # служебные фразы модели не попадают в работу при любых настройках (SRC-02)
     if not f.get("auto_apply", True) and not body.get("force"):
-        return {"text": text, "changed": False}
+        return {"text": text, "changed": text != raw}
     out = tu.apply_filter(text, f, sources=bool(body.get("sources")))
-    return {"text": out, "changed": out != text}
+    return {"text": out, "changed": out != raw}
 
 
 OLD_DIR_NAME = "Старые версии"
@@ -65,7 +67,10 @@ def leftovers(obj, texts, shots=False):
     miss, scr = [], 0
     for it in placeholders(texts):
         f = figs.get(it["key"]) or {}
-        if f.get("skip") or (f.get("file") and (FIG_DIR / f["file"]).exists()):
+        if f.get("file") and (FIG_DIR / f["file"]).exists():
+            continue
+        if f.get("skip"):  # модель сказала «нужен скриншот или фото»: это не готовый рисунок, напоминаем (FIG-01)
+            scr += 0 if shots else 1
             continue
         if is_result_placeholder(it["line"]) or re.search(r"окн|скриншот|интерфейс|форм[аы]\b", it["line"], re.I):
             if not shots:
@@ -202,7 +207,7 @@ def slide_meta(t, topic, work_type="", discipline=""):
             "supervisor": t.get("supervisor", ""), "supervisor_title": t.get("supervisor_title", ""),
             "university": " ".join(uni[-2:]) if uni else "", "department": t.get("department", ""),
             "gender": t.get("gender", ""), "work_type": work_type, "discipline": discipline,
-            "city_year": " ".join(x for x in [str(t.get("city") or "").strip(), year] if x)}
+            "city_year": tu.city_year(t.get("city"), year, bool(t.get("city_comma")))}
 
 
 def slide_images(p):
@@ -230,6 +235,14 @@ def render_work(p, items):
         # требования журнала важнее оформления курсовых: поля, кегль, интервал и отступ берём из них
         req = tu.parse_format_req((p.get("article") or {}).get("journal_req", ""))
         return build_article_docx(p, items, fmt=dict(fmt, **req), fix=e.get("fix", True), fig_dir=DATA_DIR / "figures")
+    frame = project_frame(p)
+    return build_docx(p, items, fix=e.get("fix", True), title=e.get("title", True), toc=e.get("toc", True), fmt=fmt,
+                      fig_dir=DATA_DIR / "figures", frame=frame)
+
+
+def project_frame(p):
+    """Данные рамки и штампа по ГОСТ 2.104 или None, если рамка в экспорте выключена."""
+    e = p["export"]
     frame = None
     if e.get("frame"):
         t = p.get("title") or {}
@@ -237,8 +250,7 @@ def render_work(p, items):
                  "student": t.get("student", ""), "supervisor": t.get("supervisor", ""), "norm": e.get("norm", ""), "head": e.get("head", ""),
                  "org": e.get("org") or " ".join(x for x in ("КубГТУ" if "кубан" in (t.get("university") or "").lower() else "",
                                                                f"гр. {t['group']}" if t.get("group") else "") if x), "lit": "У"}
-    return build_docx(p, items, fix=e.get("fix", True), title=e.get("title", True), toc=e.get("toc", True), fmt=fmt,
-                      fig_dir=DATA_DIR / "figures", frame=frame)
+    return frame
 
 
 def project_doc_entries(p, with_main=True, with_extras=True, with_slides=True):
@@ -249,7 +261,7 @@ def project_doc_entries(p, with_main=True, with_extras=True, with_slides=True):
         out.append((f"{p['work_type']}. {tu.slugify(p['name'] or p['topic'])[:70]}.docx", render_work(p, items)))
     if with_slides and p.get("slides"):
         out.append((f"Презентация. {tu.slugify(p['name'] or p['topic'])[:70]}.pptx",
-                    build_pptx(p["slides"], p.get("slides_theme", "academic"), project_meta(p))))
+                    build_pptx(p["slides"], p.get("slides_theme", "academic"), slides_extra_meta(p, project_meta(p)), p.get("slides_custom"))))
     if with_extras:
         for k, t in p["extras"].items():
             if t.strip():

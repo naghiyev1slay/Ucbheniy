@@ -55,7 +55,11 @@ function paramsFields(d, isNew) {
       <label class="f"><span>Объём, страниц</span><div class="range"><input type="range" min="3" max="120" value="${d.pages}" data-bind="pages" data-num><input class="in" type="number" min="3" max="150" value="${d.pages}" data-bind="pages" data-num></div></label>
       <label class="f"><span>Уровень текста</span><select class="in" data-bind="level">${LEVELS.map(l => `<option ${d.level === l ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     </div>
+    <label class="f" style="margin-top:12px"><span>Стиль текста <em>научный подходит курсовым, ВКР и отчётам; живой для эссе, статей в блог и рефератов попроще</em></span>
+      <select class="in" data-bind="style_mode"><option value="academic" ${(d.style_mode || 'academic') === 'academic' ? 'selected' : ''}>Научный: без штампов ИИ, но с принятыми оборотами</option><option value="live" ${d.style_mode === 'live' ? 'selected' : ''}>Живой: инфостиль, короче и проще</option></select></label>
+    <div id="pages-cost"></div>
   </div>
+  ${vkrCard(d)}
   ${articleCard(d)}
   <div class="card">
     <div class="card-h"><div><h2>Твои пожелания</h2><p>Пиши своими словами: модель учтёт это в плане и в каждом разделе.</p></div></div>
@@ -94,7 +98,24 @@ function manualBox(d, isNew) {
   }
   return `<div class="drop" data-act="manual-pick">${ic('upload', 22)}<div style="margin-top:6px"><b>Перетащи файл сюда</b> или нажми, чтобы выбрать</div></div>`;
 }
+// ---------- предупреждение о расходе при большом объёме (правка 8) ----------
+let pagesCostT = null;
+function pagesCost(root, d) {
+  const box = $('#pages-cost', root); if (!box) return;
+  clearTimeout(pagesCostT);
+  pagesCostT = setTimeout(async () => {
+    let r; try { r = await api.post('/api/estimate_pages', { pages: d.pages, work_type: d.work_type }); } catch { return; }
+    const money_ = r.units != null ? `≈ ${fmtTok(r.units)} с ключа` : `≈ ${money(r.cost)}`;
+    const base = `≈ ${fmtTok(r.input + r.output)} токенов, ${money_} за всю работу`;
+    if (r.level === 'low') { box.innerHTML = `<div class="small muted" style="margin-top:10px">Примерный расход: ${base}.</div>`; return; }
+    const high = r.level === 'high';
+    box.innerHTML = `<div class="note cost-warn ${high ? 'high' : ''}" style="margin-top:12px">${ic('alert', 16)}<div><b>${high ? 'Очень большой объём' : 'Большой объём'}: ${r.pages} стр.</b> Примерно ${base}.
+      ${high ? 'Каждая глава пишется отдельным запросом, а проверка и правки добавят ещё. Проверь баланс и, если можно, раздели работу на части или уменьши объём.' : 'Расход растёт вместе с числом страниц: проверь баланс ключа перед генерацией.'}
+      <span class="small muted">Оценка грубая: точная появится после плана.</span></div></div>`;
+  }, 350);
+}
 function bindFields(root, target, onChange) {
+  pagesCost(root, target);
   root.addEventListener('input', e => {
     const el = e.target, key = el.dataset.bind;
     if (!key) return;
@@ -103,6 +124,7 @@ function bindFields(root, target, onChange) {
     const path = key.split('.');
     let o = target; while (path.length > 1) o = o[path.shift()];
     o[path[0]] = v;
+    if (key === 'pages') pagesCost(root, target);
     onChange && onChange(key, v);
   });
   root.addEventListener('click', e => {
@@ -112,6 +134,9 @@ function bindFields(root, target, onChange) {
     $$('[data-type]', root).forEach(c => c.classList.toggle('on', c === chip));
     if (target.work_type === 'Научная статья' && +target.pages >= 20) { target.pages = 8; $$('[data-bind="pages"]', root).forEach(x => x.value = 8); }
     const ac = $('#article-card', root); if (ac) ac.style.display = target.work_type === 'Научная статья' ? '' : 'none';
+    const vc = $('#vkr-card', root); if (vc) vc.style.display = isVkr(target.work_type) ? '' : 'none';
+    if (isVkr(target.work_type) && +target.pages < 50) { target.pages = 70; $$('[data-bind="pages"]', root).forEach(x => x.value = 70); }
+    pagesCost(root, target);
     onChange && onChange('work_type', target.work_type);
   });
 }
@@ -171,8 +196,11 @@ function renderNew() {
   const PER = (S.settings && S.settings.persona) || {};
   S.newDraft = S.newDraft || { topic: '', work_type: PER.work_type || 'Курсовой проект', discipline: PER.discipline || '', pages: PER.pages || 30, level: PER.level || 'студент бакалавриата', wishes: '', style_wishes: '',
     options: { listings: false, appendix_code: false, tables: false, figures: false, examples: true, formulas: false },
-    article: { authors: '', journal: '', journal_req: '', udk: '', title: '' } };
+    article: { authors: '', journal: '', journal_req: '', udk: '', title: '' },
+    style_mode: 'academic',
+    vkr: { degree: '', assignment: '', base: '', goal_tasks: '', object_subject: '', methods: '', novelty: '', approbation: '', economics: false, safety: false } };
   const d = S.newDraft;
+  if (!d.vkr) d.vkr = {};
   main().innerHTML = `<div class="page" style="max-width:1000px">
     <div class="hero"><h1>Что будем <span class="grad">писать</span>?</h1>
       <p class="sub">Заполни тему и пожелания. Дальше будет план, который можно поправить, потом текст по разделам.</p></div>

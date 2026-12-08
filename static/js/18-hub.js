@@ -15,7 +15,7 @@ async function renderHome() {
     <div class="row" style="align-items:flex-start"><div><div class="home-kicker">${DAYS[new Date().getDay()]} · учебный центр</div>
       <h1 class="home-h">${GREET()}${name ? ', ' + esc(name) : ''}!</h1>
       <p class="sub" style="margin:0">${H.attention.length ? `Сегодня есть ${H.attention.length} ${plural(H.attention.length, 'важное дело', 'важных дела', 'важных дел')}.` : H.active.length ? 'Срочного нет, можно спокойно продолжать.' : 'Начни с новой работы или лабораторной.'}</p></div>
-      <span class="spacer"></span><span class="badge ${H.has_key ? 'ok' : 'warn'}" style="padding:6px 12px">${H.has_key ? 'Всё сохранено на этом компьютере' : 'Нет API-ключа: открой «Настройки»'}</span></div>
+      <span class="spacer"></span>${H.has_key ? '<span class="badge ok" style="padding:6px 12px">Всё сохранено на этом компьютере</span>' : `<a class="btn primary" href="#/settings" onclick="S.setTab='ai'">${ic('key')}Подключить API-ключ</a>`}</div>
     <div class="home-grid">
       ${card('att', 'alert', 'Требует внимания', H.attention, 'Ничего не горит. Хорошо!')}
       ${card('sug', 'bulb', 'Предложения', H.suggest.slice(1), 'Новых предложений нет.')}
@@ -84,16 +84,40 @@ async function renderQuality() {
     const out = $('#qc-out'); out.innerHTML = '<span class="spin"></span> Проверяю, собираю Word для проверки оформления...';
     try {
       const r = await api.get(`/api/quality/${kind}/${id}`);
-      out.innerHTML = `<div class="card"><div class="row"><div class="qc-score ${r.score >= 80 ? 'ok' : r.score >= 55 ? 'warn' : 'err'}">${r.score}</div><div><h2 style="margin:0">${esc(r.title)}</h2><div class="small muted">${r.problems ? `Найдено проблем: ${r.problems}` : 'Проблем не найдено'}</div></div><span class="spacer"></span>
+      out.innerHTML = `<div class="card"><div class="row"><div class="qc-score ${r.score >= 80 ? 'ok' : r.score >= 55 ? 'warn' : 'err'}">${r.score}</div><div><h2 style="margin:0">${esc(r.title)}</h2><div class="small muted">${r.problems ? `Ошибок: ${r.problems}` : 'Ошибок не найдено'}${r.warnings ? `, предупреждений: ${r.warnings}` : ''}. Проверок выполнено ${r.checks ? `${r.checks.done} из ${r.checks.all}` : ''}.</div><div class="small muted" style="margin-top:2px">${esc(r.score_note || '')}</div></div><span class="spacer"></span>
         <a class="btn" href="${kind === 'project' ? `#/p/${id}/text` : `#/lab/${id}/code`}">${ic('open', 15)}Открыть</a></div>
         ${r.actions.length ? `<div class="row wrap" style="gap:6px;margin-top:12px">${r.actions.map(a => a.href ? `<a class="btn sm" href="${a.href}">${esc(a.title)}</a>` : `<button class="btn sm" data-qa="${a.id}">${ic('wand', 13)}${esc(a.title)}</button>`).join('')}</div>` : ''}</div>
-        ${r.groups.map(g => `<div class="card qc-group"><div class="row"><span style="font-size:18px">${g.problems.length ? '⚠️' : '✅'}</span><h3 style="margin:0 0 0 8px">${esc(g.name)}</h3></div>
-          ${g.problems.length ? `<ul style="margin:8px 0 0 30px">${g.problems.map(x => `<li class="small" style="margin-bottom:3px">${esc(x)}</li>`).join('')}</ul>` : `<div class="small muted" style="margin:6px 0 0 30px">${esc(g.ok)}</div>`}</div>`).join('')}
+        ${r.groups.map(g => { const W = g.warnings || []; const icon = g.skipped ? '⏸️' : g.problems.length ? '❌' : W.length ? '⚠️' : '✅';
+          return `<div class="card qc-group"><div class="row"><span style="font-size:18px">${icon}</span><h3 style="margin:0 0 0 8px">${esc(g.name)}</h3>${g.skipped ? '<span class="badge" style="margin-left:8px">не проверялось</span>' : ''}</div>
+          ${g.skipped ? `<div class="small muted" style="margin:6px 0 0 30px">Не проверялось: ${esc(g.skipped)}</div>` : ''}
+          ${g.problems.length ? `<ul style="margin:8px 0 0 30px">${g.problems.map(x => `<li class="small" style="margin-bottom:3px">${esc(x)}</li>`).join('')}</ul>` : ''}
+          ${W.length ? `<div class="small" style="margin:8px 0 0 30px;color:var(--warn)"><b>Предупреждения:</b></div><ul style="margin:4px 0 0 30px">${W.map(x => `<li class="small muted" style="margin-bottom:3px">${esc(x)}</li>`).join('')}</ul>` : ''}
+          ${!g.skipped && !g.problems.length && !W.length ? `<div class="small muted" style="margin:6px 0 0 30px">${esc(g.ok)}</div>` : ''}</div>`; }).join('')}
+        <div class="card"><h3>✍️ Вычитка орфографии</h3><p class="small muted">Claude ищет орфографические, пунктуационные и грамматические ошибки во всём тексте и показывает правки списком. Стиль не меняет. Стоит токенов: примерно как один проход по тексту.</p>
+          <button class="btn sm" id="qc-proof">${ic('check2', 14)}Вычитать${kind === 'lab' ? ' отчёт' : ' работу'}</button><div id="qc-proof-out"></div></div>
         ${kind === 'project' ? `<div class="card"><h3>✨ Проверки с Claude</h3><p class="small muted">Стоят токенов, поэтому по кнопке.</p><div class="row wrap" style="gap:8px">
           <a class="btn sm" href="#/p/${id}/export">Чек-лист по методичке</a><a class="btn sm" href="#/p/${id}/code">Code review программы</a><button class="btn sm" data-mq="${id}">${ic('sparkles', 13)}Сделать максимально качественно</button></div></div>` : ''}`;
     } catch (er) { out.innerHTML = `<div class="note warn" style="display:block">${esc(er.message)}</div>`; }
   };
   $('#qc-go').onclick = run;
+  $('#qc-out').addEventListener('click', async e => {
+    const b = e.target.closest('#qc-proof, #qc-proof-apply'); if (!b) return;
+    const [kind, id] = $('#qc-doc').value.split(':'); const box = $('#qc-proof-out');
+    if (b.id === 'qc-proof') {
+      b.disabled = true; b.innerHTML = '<span class="spin"></span>Вычитываю...';
+      try {
+        const r = await api.post('/api/proofread', { kind, id }); S.proof = r.items;
+        box.innerHTML = r.items.length ? `<div style="margin-top:10px">${r.items.map((it, i) => `<label class="row small" style="gap:8px;padding:6px 0;border-bottom:1px solid var(--line2);align-items:flex-start">
+            <input type="checkbox" data-pf="${i}" checked><div><b>${esc(it.where)}</b>: <s>${esc(it.wrong)}</s> → <b>${esc(it.right)}</b><div class="muted">${esc(it.why)}</div></div></label>`).join('')}
+            <button class="btn sm primary" id="qc-proof-apply" style="margin-top:10px">${ic('check', 14)}Применить отмеченные</button></div>`
+          : '<div class="small" style="margin-top:8px">Ошибок не найдено.</div>';
+      } catch (er) { toast(er.message, 'err', 6000); }
+      b.disabled = false; b.innerHTML = ic('check2', 14) + 'Вычитать ещё раз';
+    } else {
+      const items = $$('[data-pf]', box).filter(x => x.checked).map(x => S.proof[+x.dataset.pf]);
+      const r = await api.post('/api/proofread/apply', { kind, id, items }); toast(`Исправлено: ${r.applied}. Старые версии разделов в «Истории».`, 'ok', 4000); run();
+    }
+  });
   $('#qc-doc').onchange = run;
   main().onclick = async e => {
     const a = e.target.closest('[data-qa]'), mq = e.target.closest('[data-mq]');
@@ -103,9 +127,8 @@ async function renderQuality() {
     if (a.dataset.qa === 'renumber') { const x = await api.post(`/api/projects/${id}/refs_renumber`); toast(`Перенумеровано, исправлены ссылки в ${x.changed} разделах`, 'ok', 4000); run(); }
     if (a.dataset.qa === 'figures') {
       a.disabled = true; a.innerHTML = '<span class="spin"></span>Рисую...';
-      const sc = await api.post('/api/figures/scan', { kind: 'project', id });
-      for (const it of sc.items.filter(x => !x.figure && !x.skip)) { try { await api.post('/api/figures/make', { kind: 'project', id, line: it.line, key: it.key }); } catch (er) { /* скриншоты пропускаются */ } }
-      toast('Готово', 'ok', 2000); run();
+      try { await makeAllFigures('project', id); } catch (er) { toast(esc(er.message), 'err', 6000); }
+      run();
     }
   };
   if (sel) run();
@@ -148,8 +171,10 @@ async function qMaxQuality(item, rep) {
       qNow(`<b>${esc(item.name)}</b><br>цикл ${c} из ${M.cycles}: проблем ${before.problems}`); qLog(item, `Цикл ${c}: найдено проблем ${before.problems}`);
       if (before.actions.some(a => a.id === 'renumber')) { await api.post(`/api/projects/${pid}/refs_renumber`); rep.fixed.push('источники перенумерованы по порядку упоминания'); }
       if (before.actions.some(a => a.id === 'figures')) {
-        const sc = await api.post('/api/figures/scan', { kind: 'project', id: pid });
-        for (const it of sc.items.filter(x => !x.figure && !x.skip)) { try { await api.post('/api/figures/make', { kind: 'project', id: pid, line: it.line, key: it.key }); rep.fixed.push('нарисована схема: ' + it.line.slice(0, 50)); } catch (er) { /* скриншот */ } }
+        const fr = await api.post('/api/figures/make_all', { kind: 'project', id: pid });
+        if (fr.ok) rep.fixed.push(`нарисовано схем: ${fr.ok}`);
+        fr.failed.forEach(x => rep.warn.push(`схема не получилась: ${x.line.slice(0, 60)} (${x.error || 'ошибка'})`));
+        fr.skip.forEach(x => rep.warn.push(`нужен скриншот или фото: ${x.line.slice(0, 60)}`));
       }
       const p = await api.get('/api/projects/' + pid);
       const r = await api.post('/api/parse', { plan: p.plan, pages: p.pages });
@@ -211,12 +236,15 @@ async function renderArchive(tab) {
 async function renderAiLab() {
   S.P = null; S.L = null; S.D = null;
   const token = sessionStorage.getItem('ailab') || '';
-  const st = await api.get('/api/ailab/state?token=' + encodeURIComponent(token));
+  // токен сессии лаборатории идёт в заголовке, не в адресе (P1-02)
+  const labReq = (u, b) => fetch(u, { method: b === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json', 'X-Lab-Token': token }, body: b === undefined ? undefined : JSON.stringify(b) })
+    .then(r => { if (r.status === 401) { sessionStorage.removeItem('ailab'); setTimeout(route, 50); } return handle(r); });
+  const st = await labReq('/api/ailab/state');
   if (st.need_password) {
     main().innerHTML = `<div class="page"><div class="card" style="max-width:460px;margin:40px auto"><h2>${ic('beaker')} AI-лаборатория</h2>
-      <p class="small muted">${st.new ? 'Придумай пароль: лаборатория для экспериментов с моделями и промптами, случайные траты здесь не нужны.' : 'Введи пароль лаборатории.'}</p>
+      <p class="small muted">${st.new ? `Придумай пароль от ${st.min || 8} символов. Без него лаборатория закрыта: здесь эксперименты с промптами, случайные траты не нужны.` : 'Введи пароль лаборатории.'}</p>
       <input class="in" type="password" id="al-pw" placeholder="Пароль"><button class="btn primary" id="al-in" style="margin-top:10px;width:100%">${st.new ? 'Создать и войти' : 'Войти'}</button></div></div>`;
-    const go = async () => { try { const r = await api.post('/api/ailab/login', { password: $('#al-pw').value }); sessionStorage.setItem('ailab', r.token); route(); } catch (er) { toast(esc(er.message), 'err'); } };
+    const go = async () => { try { const r = await api.post(st.new ? '/api/ailab/setup' : '/api/ailab/login', { password: $('#al-pw').value }); sessionStorage.setItem('ailab', r.token); route(); } catch (er) { toast(esc(er.message), 'err'); } };
     $('#al-in').onclick = go; $('#al-pw').onkeydown = e => { if (e.key === 'Enter') go(); };
     return;
   }
@@ -233,7 +261,7 @@ async function renderAiLab() {
         <label class="f"><span>Вариант Б промпта <em>необязательно: тот же запрос с другим текстом</em></span><textarea class="ta" id="al-q2" rows="3"></textarea></label>
         <div class="row wrap" style="gap:8px;margin-top:8px"><button class="btn primary" id="al-run">${ic('play')}Запустить сравнение</button><button class="btn" id="al-judge" disabled>${ic('star')}Оценить судьёй</button><button class="btn ghost" id="al-save">Сохранить конфигурацию</button></div></div>
       <div><div id="al-res"></div>
-        <div class="card"><h3>Сохранённые конфигурации</h3><div id="al-cfg">${st.configs.length ? st.configs.map(c => `<div class="row" style="padding:5px 0;gap:6px"><span style="flex:1"><b>${esc(c.name)}</b> <span class="small muted">${esc(c.model || '')}</span></span><button class="btn sm" data-al-load="${esc(c.name)}">Загрузить</button><button class="btn sm ghost" data-al-apply="${esc(c.name)}">Сделать рабочей</button><button class="btn sm ghost danger" data-al-del="${esc(c.name)}">${ic('trash', 12)}</button></div>`).join('') : '<div class="small muted">Пока пусто.</div>'}</div></div>
+        <div class="card"><h3>Сохранённые конфигурации</h3><div id="al-cfg">${st.configs.length ? st.configs.map(c => `<div class="row" style="padding:5px 0;gap:6px"><span style="flex:1"><b>${esc(c.name)}</b> <span class="small muted">${esc(c.model || '')}</span></span><button class="btn sm" data-al-load="${esc(c.name)}">Загрузить</button><button class="btn sm ghost danger" data-al-del="${esc(c.name)}">${ic('trash', 12)}</button></div>`).join('') : '<div class="small muted">Пока пусто.</div>'}</div></div>
         <div class="card" id="sc-card"><h3>Сценарии агентов</h3><p class="small muted">Цепочка шагов: каждый шаг получает исходные данные {input}, ответ прошлого шага {prev} или любого шага {шаг1}, {шаг2}. Например: «составь план» → «напиши по плану» → «проверь и исправь».</p>
           <div class="row" style="gap:6px"><select class="in" id="sc-pick" style="flex:1"><option value="">новый сценарий</option>${st.scenarios.map(x => `<option>${esc(x.name)}</option>`).join('')}</select><button class="btn sm ghost danger" id="sc-del">${ic('trash', 13)}</button></div>
           <label class="f"><span>Исходные данные {input}</span><textarea class="ta" id="sc-in" rows="3" placeholder="Тема, задание или текст"></textarea></label>
@@ -243,7 +271,7 @@ async function renderAiLab() {
         <div class="card"><h3>Последние прогоны</h3><div style="max-height:260px;overflow:auto"><table class="tbl"><thead><tr><th>Модель</th><th>Время</th><th>Вход</th><th>Выход</th><th>Цена</th><th>Запрос</th></tr></thead><tbody>
           ${st.runs.map(r => `<tr><td>${esc(r.model)}</td><td>${r.seconds} с</td><td>${fmt(r.input)}</td><td>${fmt(r.output)}</td><td>${money(r.cost || 0)}</td><td class="small">${esc((r.label ? r.label + ': ' : '') + r.prompt.slice(0, 60))}</td></tr>`).join('')}</tbody></table></div></div></div></div></div>`;
   let last = [];
-  $('#al-out').onclick = () => { sessionStorage.removeItem('ailab'); route(); };
+  $('#al-out').onclick = async () => { await labReq('/api/ailab/logout', {}).catch(() => {}); sessionStorage.removeItem('ailab'); route(); };
   $('#al-pr').onchange = e => { const p = st.prompts.find(x => x.key === e.target.value); if (p) $('#al-q').value = p.text; };
   $('#al-run').onclick = async () => {
     const models = [...$('#al-m').selectedOptions].map(o => o.value).concat($('#al-mx').value.trim() ? [$('#al-mx').value.trim()] : []);
@@ -256,7 +284,7 @@ async function renderAiLab() {
       res.insertAdjacentHTML('beforeend', `<div class="card al-ans"><div class="row"><b>${esc(label)}</b><span class="spacer"></span><span class="small muted" data-al-meta><span class="spin"></span></span></div><pre class="hl" style="white-space:pre-wrap;max-height:300px;overflow:auto;margin-top:8px"></pre></div>`);
       const cardEl = res.lastElementChild;
       try {
-        const r = await api.post('/api/ailab/run', { token, model: m, system: $('#al-sys').value, prompt: q, max_tokens: +$('#al-max').value || 1500, label: vn });
+        const r = await labReq('/api/ailab/run', { model: m, system: $('#al-sys').value, prompt: q, max_tokens: +$('#al-max').value || 1500, label: vn });
         $('pre', cardEl).textContent = r.text; $('[data-al-meta]', cardEl).textContent = `${r.seconds} с · ${fmt(r.input)} → ${fmt(r.output)} ток. · ${money(r.cost || 0)}`;
         last.push({ label, text: r.text });
       } catch (er) { $('[data-al-meta]', cardEl).textContent = 'ошибка'; $('pre', cardEl).textContent = er.message; }
@@ -265,7 +293,7 @@ async function renderAiLab() {
   };
   $('#al-judge').onclick = async () => {
     const b = $('#al-judge'); b.disabled = true; b.innerHTML = '<span class="spin"></span>Оцениваю...';
-    try { const r = await api.post('/api/ailab/judge', { token, task: $('#al-q').value, answers: last }); $('#al-res').insertAdjacentHTML('afterbegin', `<div class="card"><h3>Оценка судьи</h3><pre class="hl" style="white-space:pre-wrap">${esc(r.text)}</pre></div>`); }
+    try { const r = await labReq('/api/ailab/judge', { task: $('#al-q').value, answers: last }); $('#al-res').insertAdjacentHTML('afterbegin', `<div class="card"><h3>Оценка судьи</h3><pre class="hl" style="white-space:pre-wrap">${esc(r.text)}</pre></div>`); }
     catch (er) { toast(esc(er.message), 'err'); }
     b.disabled = false; b.innerHTML = ic('star') + 'Оценить судьёй';
   };
@@ -281,8 +309,8 @@ async function renderAiLab() {
   $('#sc-steps').onclick = e => { const r = e.target.closest('[data-sc-rm]'); if (r) { steps.splice(+r.dataset.scRm, 1); drawSteps(); } };
   $('#sc-add').onclick = () => { steps.push({ name: 'Шаг ' + (steps.length + 1), model: M[0] || '', prompt: 'Проверь и улучши:\n{prev}' }); drawSteps(); };
   $('#sc-pick').onchange = e => { const x = st.scenarios.find(y => y.name === e.target.value); if (x) { steps = JSON.parse(JSON.stringify(x.steps || [])); $('#sc-in').value = x.input || ''; drawSteps(); } };
-  $('#sc-save').onclick = async () => { const name = prompt('Название сценария', $('#sc-pick').value || ''); if (!name) return; await api.post('/api/ailab/save', { token, kind: 'scenario', item: { name, steps, input: $('#sc-in').value } }); toast('Сценарий сохранён', 'ok', 1500); route(); };
-  $('#sc-del').onclick = async () => { const n = $('#sc-pick').value; if (n && await confirmBox('Удалить сценарий?', n, 'Удалить', true)) { await api.post('/api/ailab/save', { token, kind: 'scenario', item: { name: n }, delete: true }); route(); } };
+  $('#sc-save').onclick = async () => { const name = prompt('Название сценария', $('#sc-pick').value || ''); if (!name) return; await labReq('/api/ailab/save', { kind: 'scenario', item: { name, steps, input: $('#sc-in').value } }); toast('Сценарий сохранён', 'ok', 1500); route(); };
+  $('#sc-del').onclick = async () => { const n = $('#sc-pick').value; if (n && await confirmBox('Удалить сценарий?', n, 'Удалить', true)) { await labReq('/api/ailab/save', { kind: 'scenario', item: { name: n }, delete: true }); route(); } };
   $('#sc-run').onclick = async () => {
     const b = $('#sc-run'); b.disabled = true; const out = $('#sc-out'); out.innerHTML = '';
     const results = {}; let prev = '', total = 0, secs = 0;
@@ -292,7 +320,7 @@ async function renderAiLab() {
       out.insertAdjacentHTML('beforeend', `<div class="card" style="box-shadow:none;padding:10px;margin-top:8px"><div class="row"><b>${i + 1}. ${esc(x.name)}</b><span class="spacer"></span><span class="small muted" data-m><span class="spin"></span></span></div><pre class="hl" style="white-space:pre-wrap;max-height:220px;overflow:auto;margin-top:6px"></pre></div>`);
       const c = out.lastElementChild;
       try {
-        const r = await api.post('/api/ailab/run', { token, model: x.model, system: $('#al-sys').value, prompt: q, max_tokens: +$('#al-max').value || 1500, label: 'сценарий: ' + x.name });
+        const r = await labReq('/api/ailab/run', { model: x.model, system: $('#al-sys').value, prompt: q, max_tokens: +$('#al-max').value || 1500, label: 'сценарий: ' + x.name });
         prev = r.text; results[i + 1] = r.text; total += r.cost || 0; secs += r.seconds;
         $('pre', c).textContent = r.text; $('[data-m]', c).textContent = `${r.seconds} с · ${money(r.cost || 0)}`;
       } catch (er) { $('[data-m]', c).textContent = 'ошибка'; $('pre', c).textContent = er.message; break; }
@@ -303,7 +331,7 @@ async function renderAiLab() {
   $('#al-save').onclick = async () => {
     const name = prompt('Название конфигурации'); if (!name) return;
     const model = [...$('#al-m').selectedOptions].map(o => o.value)[0] || $('#al-mx').value.trim();
-    await api.post('/api/ailab/save', { token, item: { name, model, system: $('#al-sys').value, prompt: $('#al-q').value, max_tokens: +$('#al-max').value } });
+    await labReq('/api/ailab/save', { item: { name, model, system: $('#al-sys').value, prompt: $('#al-q').value, max_tokens: +$('#al-max').value } });
     toast('Сохранено', 'ok', 1500); route();
   };
   main().onclick = async e => {
@@ -313,9 +341,9 @@ async function renderAiLab() {
     if (ld && c) { $('#al-sys').value = c.system || ''; $('#al-q').value = c.prompt || ''; $('#al-max').value = c.max_tokens || 1500; $('#al-mx').value = c.model || ''; }
     if (ap && c) {
       const task = prompt('Для какой задачи сделать эту модель рабочей? plan, text, style, code, report, review, search', 'text'); if (!task) return;
-      try { await api.post('/api/ailab/apply', { token, task, model: c.model }); toast(`Модель ${c.model} теперь для задачи «${task}»`, 'ok', 3000); } catch (er) { toast(esc(er.message), 'err'); }
+      try { await labReq('/api/ailab/apply', { task, model: c.model }); toast(`Модель ${esc(c.model)} теперь для задачи «${esc(task)}»`, 'ok', 3000); } catch (er) { toast(esc(er.message), 'err'); }
     }
-    if (dl && c && await confirmBox('Удалить конфигурацию?', c.name, 'Удалить', true)) { await api.post('/api/ailab/save', { token, item: { name: c.name }, delete: true }); route(); }
+    if (dl && c && await confirmBox('Удалить конфигурацию?', c.name, 'Удалить', true)) { await labReq('/api/ailab/save', { item: { name: c.name }, delete: true }); route(); }
   };
 }
 

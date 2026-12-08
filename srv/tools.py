@@ -283,7 +283,7 @@ def stream_lab_report_fix(body: dict):
 # ---------- импорт готовой работы ----------
 @app.post("/api/import_docx")
 async def import_work(file: UploadFile = File(...)):
-    data = await file.read()
+    data = await read_limited(file, "docx")
     try:
         r = docx_tools.import_docx(data, file.filename)
     except Exception as e:  # noqa: BLE001
@@ -302,7 +302,7 @@ async def import_work(file: UploadFile = File(...)):
 # ---------- проверка оформления ----------
 @app.post("/api/check_docx")
 async def check_word(file: UploadFile = File(...), fix: str = Form("0")):
-    data = await file.read()
+    data = await read_limited(file, "docx")
     try:
         issues, stats, fixed = docx_tools.check_docx(data, load_settings()["format"], fix=fix == "1")
     except Exception as e:  # noqa: BLE001
@@ -374,3 +374,28 @@ def strip_found_sources(gen):
                 yield chunk
             return
         yield chunk
+
+
+# ---------- материалы из скиллов для редактуры и перевода ----------
+@app.get("/api/skillmat")
+def skillmat_status():
+    return {"items": skillmat.status(), "on": load_settings().get("skills") or {}, "repo": skillmat.PAGE}
+
+
+@app.post("/api/skillmat/{name}/download")
+def skillmat_download(name: str):
+    if name not in skillmat.SKILLS:
+        raise HTTPException(404, "Нет такого набора материалов")
+    try:
+        r = skillmat.download(name, load_settings().get("proxy"))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Не удалось скачать с GitHub: {e}")
+    return {"ok": True, **r, "chunks": len(skillmat.chunks(name))}
+
+
+@app.delete("/api/skillmat/{name}")
+def skillmat_remove(name: str):
+    if name not in skillmat.SKILLS:
+        raise HTTPException(404, "Нет такого набора материалов")
+    skillmat.remove(name)
+    return {"ok": True}

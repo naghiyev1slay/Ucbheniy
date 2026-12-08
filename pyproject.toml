@@ -1,0 +1,41 @@
+# Зависимости «Учебного писателя» для uv (https://docs.astral.sh/uv/).
+# Точные версии лежат в uv.lock: у всех ставятся одни и те же библиотеки.
+# requirements.txt генерируется из uv.lock для запасного пути через pip:
+#   uv export --frozen --no-hashes --no-dev --no-emit-project --no-header -o requirements.txt
+[project]
+name = "uchebny-pisatel"
+version = "2.3"
+description = "Курсовые, лабораторные, статьи и презентации на ключе Claude API"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "fastapi>=0.115,<0.170",
+    "starlette>=0.40,<1.8",
+    "uvicorn>=0.30,<0.60",
+    "python-multipart>=0.0.9,<0.1",
+    "anthropic>=0.40,<3",
+    "httpx>=0.27,<0.30",
+    "python-docx>=1.1,<1.3",
+    "pypdf>=4.0,<7",
+    "python-pptx>=1.0,<1.1",
+    "pillow>=10,<14",
+    "matplotlib>=3.8,<3.12",
+    "pygments>=2.15,<3",
+    "openpyxl>=3.1,<3.2",
+    # снимки окон и работа с Word на Windows
+    "pywin32; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+# окно приложения; без него всё работает в браузере
+window = ["pywebview>=5,<7"]
+# фото с iPhone (HEIC) для распознавания
+heic = ["pillow-heif"]
+
+[dependency-groups]
+dev = ["pytest", "pyflakes"]
+build = ["pyinstaller"]
+
+[tool.uv]
+package = false          # это приложение, а не библиотека: сам проект в окружение не ставится
+default-groups = []      # тесты и сборщик ставятся только по запросу: --group dev, --group build

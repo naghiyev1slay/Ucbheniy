@@ -8,8 +8,9 @@ on:
   push:
     tags: ["v*"]
 
+# по умолчанию только чтение; право на запись есть лишь у шага релиза (job release)
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -20,26 +21,29 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
 
-      - name: Библиотеки
+      - name: uv и библиотеки по uv.lock
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install "pywebview>=5,<7" pillow-heif pywin32 pyinstaller pyflakes
+          python -m pip install -q uv
+          uv sync --frozen --extra window --extra heic --group build --group dev --python 3.12
 
       - name: Проверка кода (pyflakes)
-        run: python tools/check.py
+        run: uv run --frozen --no-sync python tools/check.py
+
+      - name: Unit-тесты
+        env:
+          PYTHONUTF8: "1"
+        run: uv run --frozen --no-sync python -m pytest tests -q
 
       - name: Проверка, что сервер импортируется
         env:
           PYTHONUTF8: "1"
-        run: python -c "import server, hub, codetools, office, quality; print('ok', open('VERSION').read().strip())"
+        run: uv run --frozen --no-sync python -c "import server, hub, codetools, office, quality; print('ok', open('VERSION').read().strip())"
 
       - name: Сборка
         env:
           PYTHONUTF8: "1"
-        run: python -m PyInstaller --noconfirm --clean UchebnyPisatel.spec
+        run: uv run --frozen --no-sync python -m PyInstaller --noconfirm --clean UchebnyPisatel.spec
 
       - name: Архив
         shell: pwsh
@@ -54,9 +58,18 @@ jobs:
           path: ${{ env.ZIP }}
           retention-days: 30
 
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: UchebnyPisatel-windows
       - name: Релиз
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.ZIP }}
+          files: UchebnyPisatel-*-windows.zip
           generate_release_notes: true

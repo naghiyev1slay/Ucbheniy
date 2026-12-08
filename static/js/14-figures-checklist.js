@@ -30,6 +30,7 @@ async function bindFigures(kind) {
     try {
       const r = await api.post('/api/figures/make', { kind, id, line: it.line, key: it.key });
       it.figure = r.skip ? null : r.figure; it.skip = !!r.skip;
+      if (r.warning) toast(esc(r.warning), 'warn', 6000);
     } catch (e) { toast(esc(e.message), 'err', 6000); }
     it.busy = false; draw(); refreshFoot();
   };
@@ -38,9 +39,9 @@ async function bindFigures(kind) {
     if (m) return make(+m.dataset.figMake);
     if (d) { await api.post('/api/figures/delete', { kind, id, key: items[+d.dataset.figDel].key }); return load(); }
     if (e.target.closest('[data-fig-all]')) {
-      const b = e.target.closest('[data-fig-all]'); b.disabled = true;
-      for (let i = 0; i < items.length; i++) if (!items[i].figure && !items[i].skip) await make(i);
-      b.disabled = false; toast('Готово. Схемы встанут в Word при сборке.', 'ok', 4000); notifyDone('Схемы нарисованы', 'Они встанут в Word при сборке');
+      const b = e.target.closest('[data-fig-all]'); b.disabled = true; b.innerHTML = '<span class="spin"></span>Рисую все...';
+      try { await save(); const r = await makeAllFigures(kind, id); if (!r.cancelled) notifyDone('Схемы нарисованы', `Готово ${r.ok} из ${r.tried}`); } catch (er) { toast(esc(er.message), 'err', 6000); }
+      b.disabled = false; await load();
     }
     if (e.target.closest('[data-fig-add]')) {
       figureAddModal(kind, id, null, async line => {
@@ -79,7 +80,7 @@ function figureAddModal(kind, id, heading, onLine) {
       if (kind === 'project') await saveNow(); else await labSaveNow();
       const r = await api.post('/api/figures/make', { kind, id, line, description: desc + (heading ? ` (раздел «${heading}»)` : ''), type: $('#fa-type', bg).value });
       if (r.skip) { toast('Такое не нарисовать блоками. Здесь нужен скриншот или фото.', 'warn', 5000); b.disabled = false; b.innerHTML = ic('sparkles') + 'Нарисовать'; return; }
-      bg.remove(); await onLine(line); toast('Схема готова, заглушка вставлена в текст', 'ok', 3500); refreshFoot();
+      bg.remove(); await onLine(line); toast(r.warning ? esc(r.warning) : 'Схема готова, заглушка вставлена в текст', r.warning ? 'warn' : 'ok', r.warning ? 6000 : 3500); refreshFoot();
     } catch (er) { toast(esc(er.message), 'err', 6000); b.disabled = false; b.innerHTML = ic('sparkles') + 'Нарисовать'; }
   });
 }
@@ -163,4 +164,35 @@ async function renderStyle(s) {
     } catch (er) { toast(esc(er.message), 'err', 7000); }
     finally { b.disabled = false; b.innerHTML = ic('sparkles') + 'Описать заново'; refreshFoot(); }
   };
+}
+
+
+// ---------- FIG-01: все схемы разом, с повторами и отчётом по каждой ----------
+async function makeAllFigures(kind, id, { quiet = false, ask = true } = {}) {
+  // AI-02: оценка расхода до запуска
+  if (ask) {
+    try {
+      const est = await api.post('/api/figures/estimate', { kind, id });
+      if (est.count && !(await confirmBox(`Нарисовать схемы: ${est.run}${est.count > est.run ? ` из ${est.count}` : ''}?`,
+        `Модель ${est.model}. Примерно $${est.total} (до $${est.worst}, если понадобятся все повторы: до ${est.retries} на схему).` +
+        (est.count > est.run ? ` За раз рисую не больше ${est.max_run}, остальные следующим запуском.` : '') + (est.budget ? ` Потолок за запуск: $${est.budget}.` : ''), 'Нарисовать'))) return { ok: 0, tried: 0, failed: [], skip: [], cancelled: true };
+    } catch {}
+  }
+  const r = await api.post('/api/figures/make_all', { kind, id });
+  const bad = r.failed.length + r.skip.length;
+  if (!r.tried) { if (!quiet) toast('Все места под рисунки уже заполнены', 'ok', 2500); return r; }
+  const tail = `${r.spent ? ` Потрачено около $${r.spent.toFixed(3)}.` : ''}${r.left ? ` Осталось ${r.left}: запусти ещё раз.` : ''}${r.stopped ? ' ' + r.stopped + '.' : ''}`;
+  const warned = (r.items || []).filter(x => x.warning);
+  if (!bad) { if (!quiet) toast(`Нарисовано схем: ${r.ok} из ${r.tried}.${tail}${warned.length ? ` У ${warned.length} остались пересечения линий, посмотри их.` : ''}`, warned.length || r.left ? 'warn' : 'ok', 6000); return r; }
+  const bg = document.createElement('div'); bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal" style="width:min(640px,94vw)"><h2>${ic('alert')} Схемы: ${r.ok} из ${r.tried} готово</h2>
+    ${r.failed.length ? `<p class="small"><b>Не получилось (${r.failed.length}):</b></p><ul style="margin:4px 0 0 18px">${r.failed.map(x => `<li class="small" style="margin-bottom:6px"><b>${esc(x.line)}</b><br><span class="muted">${esc(x.error || '')} · попыток ${x.attempts}</span></li>`).join('')}</ul>` : ''}
+    ${r.skip.length ? `<p class="small" style="margin-top:10px"><b>Нужен скриншот или фото (${r.skip.length}):</b> схему из блоков тут не нарисовать, вставь картинку сам.</p><ul style="margin:4px 0 0 18px">${r.skip.map(x => `<li class="small">${esc(x.line)}</li>`).join('')}</ul>` : ''}
+    <div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px">${r.failed.length ? `<button class="btn" id="fa-retry">${ic('refresh', 14)}Повторить неудачные</button>` : ''}<button class="btn primary" data-close>Понятно</button></div></div>`;
+  document.body.appendChild(bg);
+  bg.addEventListener('click', async e => {
+    if (e.target === bg || e.target.closest('[data-close]')) bg.remove();
+    if (e.target.closest('#fa-retry')) { bg.remove(); await makeAllFigures(kind, id, { ask: false }); }
+  });
+  return r;
 }

@@ -17,7 +17,7 @@ const NAV = [
 const HUBS = {
   '#/labs': [['#/labs', 'Лабораторные'], ['#/batches', 'Лабы extra: пакет из методички']],
   '#/knowledge': [['#/knowledge', 'Мышечная память и мой стиль'], ['#/refs', 'Сданные и эталоны'], ['#/templates', 'Шаблоны']],
-  '#/quality': [['#/quality', 'Центр качества'], ['#/format', 'Оформление .docx'], ['#/check', 'Штампы'], ['#/rewrite', 'Переписать текст']],
+  '#/quality': [['#/quality', 'Центр качества'], ['#/format', 'Оформление .docx'], ['#/check', 'Штампы'], ['#/rewrite', 'Переписать и перевести']],
   '#/planner': [['#/planner', 'Центр задач'], ['#/deadlines', 'Дедлайны'], ['#/queue', 'Очередь на ночь']],
   '#/archive': [['#/archive', 'Сданные работы'], ['#/archive/trash', 'Корзина'], ['#/archive/backups', 'Резервные копии']],
   '#/settings': [['#/settings', 'Основные'], ['#/prompts', 'Промпты'], ['#/ailab', 'AI-лаборатория']],
@@ -58,7 +58,8 @@ function setActiveNav(h) {
 async function refreshFoot() {
   renderActivity && renderActivity();
   try { S.settings = await api.get('/api/settings'); } catch { return; }
-  const s = S.settings, m = s.models.find(x => x.id === s.model);
+  const s = S.settings, m0 = s.models.find(x => x.id === s.model);
+  const m = { label: (s.provider === 'octava' ? 'OctavApi · ' : '') + (m0 ? m0.label : /opus/i.test(s.model) ? 'Claude Opus 5.5' : s.model) };
   let sp = null; try { sp = await api.get('/api/usage'); } catch {}
   const lim = +(s.budget.limit_usd || 0), mon = sp ? sp.month : 0;
   const R = s.reseller || {};
@@ -73,13 +74,20 @@ async function refreshFoot() {
     ${bal ? `<div class="bar" style="margin-top:6px"><i style="width:${Math.min(100, used / bal * 100)}%;${used / bal > 0.9 ? 'background:var(--err)' : used / bal > 0.7 ? 'background:var(--warn)' : ''}"></i></div>` : ''}</a>`;
     return;
   }
+  const RT = s.routing || {}, auto = s.provider === 'octava' && RT.on && (RT.catalog || []).length;
+  if (!auto) window.UW_MODEL = '';
+  const modelLine = auto
+    ? `<label class="foot-model" data-btip="Автоподбор: модель выбирается по типу задачи. Здесь можно на время закрепить одну модель для всех операций"><span>Модель</span><select id="foot-model">${['', ...RT.catalog].map(v => `<option value="${esc(v)}" ${v === (window.UW_MODEL || '') ? 'selected' : ''}>${esc(v || 'авто по задаче')}</option>`).join('')}</select></label>`
+    : esc(m ? m.label.split(' (')[0] : s.model);
   $('#side-foot').innerHTML = `
     <div class="row" style="margin-bottom:6px"><span><span class="dot ${s.has_key ? 'on' : 'off'}"></span>${s.has_key ? 'Ключ подключён' : 'Нет API-ключа'}</span></div>
-    <div style="margin-bottom:8px">${esc(m ? m.label.split(' (')[0] : s.model)}</div>
+    <div style="margin-bottom:8px">${modelLine}</div>
     <a href="#/settings" style="color:inherit;display:block">
     <div class="row"><span>Сегодня</span><b>${money(sp ? sp.today : 0, s)}</b></div>
     <div class="row"><span>За месяц</span><b>${money(mon, s)}${lim ? ` / ${money(lim, s)}` : ''}</b></div>
     ${lim ? `<div class="bar" style="margin-top:6px"><i style="width:${Math.min(100, mon / lim * 100)}%;${mon >= lim ? 'background:var(--err)' : mon / lim > 0.8 ? 'background:var(--warn)' : ''}"></i></div>` : ''}</a>`;
+  const fm = $('#foot-model');
+  if (fm) fm.onchange = e => { window.UW_MODEL = e.target.value; toast(e.target.value ? `Все операции идут через ${esc(e.target.value)}, пока не вернёшь «авто»` : 'Снова автоподбор по задаче', 'ok', 3500); };
 }
 
 const main = () => $('#main');
@@ -93,10 +101,15 @@ async function route() {
   const sameDoc = (parts[1] === 'p' && S.P && parts[2] === S.P.id) || (parts[1] === 'lab' && S.L && parts[2] === S.L.id) ||
     (parts[1] === 'deck' && S.D && parts[2] === S.D.id);
   if (S.busy && !sameDoc) {
-    if (S.abort) S.abort.abort();
-    if (S.busy === 'all') toast('Написание остановлено: ты ушёл со страницы работы', 'warn', 4000);
+    const cur = S.P ? { kind: 'p', doc: S.P, snap: S.Psnap } : S.L ? { kind: 'l', doc: S.L, snap: S.Lsnap } : S.D ? { kind: 'd', doc: S.D, snap: null } : null;
+    if (cur && (!S.bg || S.bg.doc !== cur.doc)) {
+      S.bg = { ...cur, key: cur.kind + ':' + cur.doc.id, href: S.lastHash || '#/home', busy: S.busy };
+      toast('Работа продолжается в фоне и сохранится сама. Вернуться можно кнопкой внизу.', '', 4000);
+    } else if (cur && S.bg && S.bg.doc === cur.doc) S.bg.snap = cur.snap;
   }
+  S.lastHash = h;
   main().onclick = null; main().ondragstart = null; main().ondragend = null;
+  setTimeout(drawBg, 0);
   try {
     if (parts[1] !== 'lab') S.L = null;
     if (parts[1] !== 'deck') S.D = null;

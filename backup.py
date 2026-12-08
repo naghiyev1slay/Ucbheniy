@@ -103,9 +103,27 @@ class Backups:
                 except OSError:
                     pass
 
+    def _resolve(self, name):
+        """Путь к копии только внутри папки копий (P2-08 аудита): одно имя файла .zip, без ../ и абсолютных путей."""
+        name = str(name or "")
+        if not name or name != Path(name).name or "/" in name or "\\" in name or not name.lower().endswith(".zip"):
+            raise FileNotFoundError(name)
+        root = self.folder().resolve()
+        f = (root / name).resolve()
+        if f.parent != root or not f.is_file():
+            raise FileNotFoundError(name)
+        return f
+
+    @staticmethod
+    def _safe_item(item):
+        """Имя внутри zip: только относительный путь вида data/..., без .., абсолютных путей и букв дисков."""
+        it = str(item or "").replace("\\", "/")
+        parts = it.split("/")
+        return bool(it) and not it.startswith("/") and ":" not in parts[0] and ".." not in parts and "" not in parts[:-1]
+
     def docs(self, name):
         """Список работ и лаб внутри копии, чтобы вернуть одну, не трогая остальные."""
-        f = self.folder() / name
+        f = self._resolve(name)
         out = []
         with zipfile.ZipFile(f) as z:
             for item in z.namelist():
@@ -121,12 +139,16 @@ class Backups:
         return out
 
     def restore_one(self, name, item):
-        f = self.folder() / name
+        f = self._resolve(name)
         with zipfile.ZipFile(f) as z:
-            if item not in z.namelist() or not item.startswith("data/") or ".." in item:
+            m = str(item or "").split("/")
+            if item not in z.namelist() or not self._safe_item(item) or len(m) != 3 or m[0] != "data" or m[1] not in ("projects", "labs") \
+                    or not m[2].endswith(".json"):
                 raise FileNotFoundError(item)
             data = z.read(item)
-        t = self.data_dir / item[5:]
+        t = (self.data_dir / item[5:]).resolve()
+        if self.data_dir.resolve() not in t.parents:
+            raise FileNotFoundError(item)
         import storage
         if t.exists():  # текущую версию прячем рядом, на случай если вернули не то
             storage.atomic_write(t.with_name(t.stem + f".before_restore_{int(time.time())}.json"), t.read_bytes(), keep_bak=False)
@@ -146,18 +168,19 @@ class Backups:
         return out
 
     def restore(self, name, keep_key=""):
-        f = self.folder() / name
-        if not f.exists() or f.parent != self.folder():
-            raise FileNotFoundError(name)
+        f = self._resolve(name)
         self.make("перед восстановлением")
+        data_root = self.data_dir.resolve()
         with zipfile.ZipFile(f) as z:
             for item in z.namelist():
-                if item == "backup_info.json" or item.endswith("/") or ".." in item:
+                if item == "backup_info.json" or item.endswith("/") or not self._safe_item(item):
                     continue
                 if item == "prompts.json":
                     (self.app_dir / "prompts.json").write_bytes(z.read(item))
                 elif item.startswith("data/"):
-                    t = self.data_dir / item[5:]
+                    t = (self.data_dir / item[5:]).resolve()
+                    if data_root not in t.parents:
+                        continue
                     t.parent.mkdir(parents=True, exist_ok=True)
                     data = z.read(item)
                     if item == "data/settings.json" and keep_key:

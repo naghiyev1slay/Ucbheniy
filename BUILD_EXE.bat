@@ -3,28 +3,23 @@ chcp 65001 >nul
 cd /d "%~dp0"
 title Сборка Учебного писателя в .exe
 
-set "PY="
-where py >nul 2>nul && set "PY=py -3"
-if not defined PY where python >nul 2>nul && set "PY=python"
-if not defined PY goto nopython
+rem uv из папки программы или из PATH; если его нет, ставим в .uv, как START.bat
+set "UV=%~dp0.uv\uv.exe"
+set "UV_LINK_MODE=copy"
+if not exist "%UV%" (
+  where uv >nul 2>nul && for /f "delims=" %%i in ('where uv') do if not defined UV_SYS set "UV_SYS=%%i"
+)
+if not exist "%UV%" if defined UV_SYS set "UV=%UV_SYS%"
+if not exist "%UV%" (
+  echo Скачиваю uv...
+  set "UV_UNMANAGED_INSTALL=%~dp0.uv"
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex" >nul 2>nul
+  set "UV_UNMANAGED_INSTALL="
+)
+if not exist "%UV%" goto nouv
 
-if not exist ".venv\Scripts\python.exe" (
-  echo Создаю окружение...
-  %PY% -m venv .venv
-  if errorlevel 1 goto nopython
-)
-if not exist ".venv\installed.txt" (
-  echo Устанавливаю библиотеки, 1-3 минуты...
-  ".venv\Scripts\python.exe" -m pip install --upgrade pip -q
-  ".venv\Scripts\python.exe" -m pip install -r requirements.txt -q
-  if errorlevel 1 goto pipfail
-  ".venv\Scripts\python.exe" -m pip install "pywebview>=5,<7" -q
-  ".venv\Scripts\python.exe" -m pip install pillow-heif -q
-  ".venv\Scripts\python.exe" -m pip install pywin32 -q
-  echo ok> ".venv\installed.txt"
-)
-echo Ставлю PyInstaller...
-".venv\Scripts\python.exe" -m pip install -q pyinstaller
+echo Ставлю библиотеки и PyInstaller по uv.lock...
+"%UV%" sync --frozen --extra window --extra heic --group build -q
 if errorlevel 1 goto pipfail
 echo Собираю программу, 2-5 минут...
 ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean UchebnyPisatel.spec
@@ -34,14 +29,15 @@ if errorlevel 1 (
   exit /b 1
 )
 ".venv\Scripts\python.exe" tools\after_build.py
+rem обычный запуск PyInstaller в окружении не нужен: убираем, чтобы START.bat не тащил лишнее
+"%UV%" sync --frozen --extra window --extra heic -q
 explorer "dist\UchebnyPisatel"
 pause
 exit /b 0
 
-:nopython
+:nouv
 echo.
-echo Не найден Python. Установи Python 3.12 с сайта python.org
-echo и при установке отметь галочку "Add python.exe to PATH". Потом запусти этот файл снова.
+echo Не удалось скачать uv. Проверь интернет и запусти файл снова.
 pause
 exit /b 1
 

@@ -8,10 +8,10 @@ def new_lab():
         "id": uuid.uuid4().hex[:10], "kind": "lab", "created": time.time(), "updated": time.time(),
         "name": "", "discipline": "", "number": "", "title": "", "variant": "", "language": "",
         "task": "", "materials": [], "wishes": "", "style_wishes": "",
-        "options": {"code": True, "comments": True, "tests": True, "howto": False,
-                    "report": True, "questions": True, "screenshots": True, "algorithm": False, "listing": True,
+        "options": {"code": True, "comments": True, "comment_level": 1, "comment_marks": False, "tests": True, "howto": False,
+                    "report": True, "auto_shots": True, "questions": True, "screenshots": True, "algorithm": False, "listing": True,
                     "explain": False},
-        "code_raw": "", "files": [], "notes": "", "report": "", "explain": "", "shots": [], "last_input": "", "figures": {}, "last_run": {},
+        "code_raw": "", "files": [], "notes": "", "report": "", "explain": "", "explain_orig": {}, "shots": [], "last_input": "", "figures": {}, "last_run": {},
         "title_page": title_from_profile(), "export": {"title": True, "fix": True},
         "status": "", "grade": "", "base": False, "status_at": 0, "trainer_log": [],
     }
@@ -32,6 +32,9 @@ def load_lab(lid):
         saved = storage.read_json(f)
     except ValueError:
         raise HTTPException(500, "Файл лабораторной повреждён. Восстанови его из резервной копии в «Настройках».")
+    so = saved.get("options") or {}
+    if "comment_level" not in so:  # лаба из версии до 2.1: был только флажок
+        so["comment_level"] = 1 if so.get("comments", True) else 0
     for k in ("options", "title_page", "export"):
         lab[k].update(saved.pop(k, {}) or {})
     lab.update(saved)
@@ -75,6 +78,7 @@ def create_lab(body: dict | None = None):
         lab["language"] = per["language"]
     if per.get("discipline"):
         lab["discipline"] = per["discipline"]
+    lab["options"]["comment_level"] = {"нет": 0, "мало": 1, "средне": 2, "подробно": 3}.get(per.get("comments"), 1)
     if body:
         src = body.pop("copy_from", None)
         if src:
@@ -97,9 +101,26 @@ def put_lab(lid: str, body: dict):
     with storage.LOCK:
         lab = load_lab(lid)
         HIST.auto_diff("lab", lid, lab, body, ["files", "report", "explain"])
-        lab.update({k: v for k, v in body.items() if k in lab and k not in PROTECTED + ("kind",)})
+        lab.update({k: v for k, v in body.items() if k in lab and k not in PROTECTED + ("kind", "explain_orig")})
         save_lab(lab)
     return {"ok": True, "updated": lab["updated"]}
+
+
+@app.post("/api/labs/{lid}/explain_freeze")
+def lab_explain_freeze(lid: str, body: dict):
+    """LAB-07: готовое объяснение сохраняется неизменяемым оригиналом. Правки идут в отдельную редакцию (поле explain).
+    Новый оригинал появляется только после новой генерации; прошлый уходит в историю версий, а не теряется."""
+    with storage.LOCK:
+        lab = load_lab(lid)
+        text = str(body.get("text") or "")
+        if not text.strip() or text.strip() != (lab.get("explain") or "").strip():
+            raise HTTPException(400, "Оригинал фиксируется только из только что созданного объяснения")
+        old = lab.get("explain_orig") or {}
+        if old.get("text"):
+            HIST.add("lab", lid, "explain", old["text"], f"оригинал от {time.strftime('%d.%m.%Y %H:%M', time.localtime(old.get('at') or 0))}")
+        lab["explain_orig"] = {"text": text, "at": int(time.time()), "words": len(text.split())}
+        save_lab(lab)
+    return {"ok": True, "explain_orig": lab["explain_orig"]}
 
 
 @app.post("/api/labs/{lid}/patch")
@@ -121,10 +142,10 @@ async def material_pdf(file: UploadFile):
     Возвращает поле для материала: {"pdf": имя, "pages": N, "fits": bool} или пустой словарь."""
     if not file.filename.lower().endswith(".pdf"):
         return {}
+    if not 0 < upload_size(file) <= PDF_MAX_BYTES:  # больший PDF работает текстом, в память его не читаем
+        return {}
     await file.seek(0)
     data = await file.read()
-    if not data or len(data) > PDF_MAX_BYTES:
-        return {}
     import hashlib
     h = hashlib.md5(data).hexdigest()[:16]
     MAT_PDF_DIR.mkdir(parents=True, exist_ok=True)
@@ -216,10 +237,14 @@ def lab_doc_entries(lab, explain=True):
     if lab["options"].get("report", True) and lab["report"].strip():
         e = lab["export"]
         data = build_lab_docx(lab, load_settings()["format"], title=e.get("title", True),
-                              listing=lab["options"].get("listing", True), fix=e.get("fix", True), shots_dir=SHOTS_DIR, fig_dir=DATA_DIR / "figures")
+                              listing=lab["options"].get("listing", True), fix=e.get("fix", True), shots_dir=SHOTS_DIR, fig_dir=DATA_DIR / "figures",
+                              title_tpl=lab_title_tpl(lab))
         out.append((f"Отчёт {lab_folder_name(lab)}.docx", data))
     if explain and lab["options"].get("explain") and lab["explain"].strip():
         out.append((f"Объяснение {lab_folder_name(lab)}.md", lab["explain"].encode("utf-8")))
+        orig = (lab.get("explain_orig") or {}).get("text") or ""
+        if orig.strip() and orig.strip() != lab["explain"].strip():
+            out.append((f"Объяснение {lab_folder_name(lab)} (оригинал).md", orig.encode("utf-8")))
     return out
 
 
@@ -244,7 +269,7 @@ def labs_zip(body: dict):
     nums = sorted({str(l["number"]) for l in labs if l.get("number")}, key=lambda x: (len(x), x))
     span = f" ЛР {nums[0]}-{nums[-1]}" if len(nums) > 1 else (f" ЛР {nums[0]}" if nums else "")
     name = tu.slugify("Лабораторные " + (next(iter(discs)) if len(discs) == 1 else "") + span + time.strftime(" %Y-%m-%d %H-%M"), 100)
-    docs, code, together = [], [], []
+    docs, code, together, per = [], [], [], []
     used = set()
     for lab in labs:
         folder = lab_folder_name(lab)
@@ -260,6 +285,15 @@ def labs_zip(body: dict):
         docs += d
         code += c
         together += [(f"{folder}/{a}", b) for a, b in d] + [(f"{folder}/Код/{a[len(folder) + 1:]}", b) for a, b in c]
+        if mode == "per_lab":  # LAB-04: свой архив у каждой лабы, внутри только её отчёт и код
+            own = [(a, b) for a, b in d] + [(f"Код/{a[len(folder) + 1:]}", b) for a, b in c]
+            if own:
+                zn = tu.slugify(f"{lab['discipline']} {folder.split('/')[-1]}" if lab.get("discipline") else folder.split("/")[-1], 100)
+                per.append(make_zip(f"{zn}.zip", own))
+    if mode == "per_lab":
+        if not per:
+            raise HTTPException(400, "Нечего упаковывать")
+        return {"archives": per}
     if mode == "separate":
         return {"archives": pack(name, docs, code, "separate", "Отчёты", "Код")}
     if not together:
@@ -329,7 +363,8 @@ def export_lab(lid: str):
     if lab["options"].get("report", True) and lab["report"].strip():
         e = lab["export"]
         data = build_lab_docx(lab, load_settings()["format"], title=e.get("title", True),
-                              listing=lab["options"].get("listing", True), fix=e.get("fix", True), shots_dir=SHOTS_DIR, fig_dir=DATA_DIR / "figures")
+                              listing=lab["options"].get("listing", True), fix=e.get("fix", True), shots_dir=SHOTS_DIR, fig_dir=DATA_DIR / "figures",
+                              title_tpl=lab_title_tpl(lab))
         rp = keep_old(folder / f"Отчёт {lab_folder_name(lab)}.docx")
         rp.write_bytes(data)
         report_name = rp.name
@@ -337,9 +372,76 @@ def export_lab(lid: str):
     if lab["options"].get("explain") and lab["explain"].strip():
         ep = folder / f"Объяснение {lab_folder_name(lab)}.md"
         ep.write_text(lab["explain"], encoding="utf-8")
+        orig = (lab.get("explain_orig") or {}).get("text") or ""
+        if orig.strip() and orig.strip() != lab["explain"].strip():
+            (folder / f"Объяснение {lab_folder_name(lab)} (оригинал).md").write_text(orig, encoding="utf-8")
         written.append(ep.name)
     if not written:
         raise HTTPException(400, "Нечего сохранять: нет ни кода, ни отчёта")
     warn = leftovers(lab, [("Отчёт", lab["report"])], shots=bool(lab.get("shots"))) if report_name else []
     return {"folder": str(folder), "files": written, "report": str(folder / report_name) if report_name else None,
             "report_name": report_name, "rel": str(folder.relative_to(EXPORTS_DIR)), "warnings": warn}
+
+
+# ---------- LAB-01, LAB-02: принятая работа как образец оформления, структуры и титульника ----------
+LAB_TITLES = DATA_DIR / "lab_titles"
+LAB_TITLES.mkdir(parents=True, exist_ok=True)
+
+
+def lab_title_tpl(lab):
+    f = LAB_TITLES / f"{lab['id']}.docx"
+    return f.read_bytes() if (lab.get("sample") or {}).get("has_title") and f.exists() else None
+
+
+@app.post("/api/labs/{lid}/sample")
+async def lab_sample(lid: str, file: UploadFile = File(...)):
+    lab = load_lab(lid)
+    name = (file.filename or "").lower()
+    if not name.endswith(".docx"):
+        raise HTTPException(400, "Нужен файл Word .docx. Из PDF и сканов оформление точно не извлечь: шрифт, поля и интервалы "
+                                 "там не хранятся как настройки. Открой работу в Word и сохрани как .docx.")
+    data = await read_limited(file, "docx")
+    try:
+        fmt = docx_tools.format_from_sample(data)
+        struct = docx_tools.sample_structure(data)
+        tpl, lines = docx_tools.title_template(data)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Не удалось разобрать файл: {e}")
+    if tpl:
+        (LAB_TITLES / f"{lid}.docx").write_bytes(tpl)
+    lab["sample"] = {"name": file.filename, "format": fmt["format"], "notes": fmt["notes"], "structure": struct,
+                     "title_lines": lines[:30], "has_title": bool(tpl), "use_format": True, "use_title": bool(tpl), "use_structure": bool(struct)}
+    save_lab(lab)
+    return lab["sample"]
+
+
+@app.delete("/api/labs/{lid}/sample")
+def lab_sample_delete(lid: str):
+    lab = load_lab(lid)
+    lab.pop("sample", None)
+    (LAB_TITLES / f"{lid}.docx").unlink(missing_ok=True)
+    save_lab(lab)
+    return {"ok": True}
+
+
+@app.post("/api/labs/{lid}/sample/share")
+def lab_sample_share(lid: str):
+    """Тот же образец всем лабам этой дисциплины: обычно у преподавателя один шаблон на все работы."""
+    src = load_lab(lid)
+    if not src.get("sample"):
+        raise HTTPException(400, "У этой лабы нет образца")
+    tpl = LAB_TITLES / f"{lid}.docx"
+    n = 0
+    for f in LABS_DIR.glob("*.json"):
+        try:
+            other = load_lab(f.stem)
+        except Exception:  # noqa: BLE001
+            continue
+        if other["id"] == lid or (other.get("discipline") or "") != (src.get("discipline") or ""):
+            continue
+        other["sample"] = dict(src["sample"])
+        if tpl.exists():
+            (LAB_TITLES / f"{other['id']}.docx").write_bytes(tpl.read_bytes())
+        save_lab(other)
+        n += 1
+    return {"labs": n}

@@ -43,6 +43,53 @@ def project_sources_apply(pid: str, body: dict):
     return {"heading": h, "text": text}
 
 
+@app.post("/api/projects/{pid}/sources_verify")
+def project_sources_verify(pid: str, body: dict = Body(default={})):
+    """SRC-01: каждую запись списка сверяем с каталогами (Crossref, Google Книги, Open Library, OpenAlex).
+    mark=true: неподтверждённым записям в тексте дописывается пометка, подтверждённым она снимается."""
+    p = load_project(pid)
+    h = _src_heading(tu.parse_plan(p["plan"]))
+    if not h or not p["sections"].get(h, "").strip():
+        raise HTTPException(400, "Список литературы пуст")
+    lines = quality.source_lines(p["sections"][h])
+    cache = p.get("src_check") or {}
+    res = srcverify.verify_all([f"{n}. {t}" for n, t in sorted(lines.items())], load_settings()["proxy"], cache)
+    keep = {r["key"] for r in res}
+    p["src_check"] = {k: v for k, v in cache.items() if k in keep}
+    if body.get("mark"):
+        bad = {r["key"] for r in res if r["status"] in ("missing",)}
+        out = []
+        for line in p["sections"][h].split("\n"):
+            m = re.match(r"^\s*(\d+)[.)]\s+(\S.*)$", line)
+            if m:
+                k = srcverify.key(f"{m.group(1)}. {m.group(2)}")
+                clean = line.replace(" " + srcverify.MARK, "").replace(srcverify.MARK, "").rstrip()
+                line = clean + (" " + srcverify.MARK if k in bad else "")
+            out.append(line)
+        new = "\n".join(out)
+        if new != p["sections"][h]:
+            HIST.add("project", p["id"], f"sections:{h}", p["sections"][h], "до пометки неподтверждённых источников")
+            p["sections"][h] = new
+    save_project(p)
+    counts = {s: sum(1 for r in res if r["status"] == s) for s in ("ok", "partial", "url", "missing", "offline")}
+    return {"items": [{k: r.get(k) for k in ("entry", "status", "source", "link", "note", "found", "tried")} for r in res],
+            "counts": counts, "heading": h, "text": p["sections"][h]}
+
+
+def src_check_summary(p):
+    """Для Центра качества: итог последней сверки по текущему списку литературы."""
+    h = _src_heading(tu.parse_plan(p["plan"]))
+    lines = quality.source_lines(p["sections"].get(h, "") if h else "")
+    if not lines:
+        return None
+    cache = p.get("src_check") or {}
+    got = [cache.get(srcverify.key(f"{n}. {t}")) for n, t in sorted(lines.items())]
+    return {"total": len(lines), "checked": sum(1 for g in got if g and g.get("status") != "offline"),
+            "missing": [n for (n, _), g in zip(sorted(lines.items()), got) if g and g["status"] == "missing"],
+            "partial": [(n, g.get("note", "")) for (n, _), g in zip(sorted(lines.items()), got) if g and g["status"] == "partial"],
+            "marked": sum(1 for t in lines.values() if srcverify.MARK in t)}
+
+
 @app.get("/api/projects/{pid}/refs_check")
 def project_refs_check(pid: str):
     p = load_project(pid)

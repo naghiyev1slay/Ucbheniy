@@ -439,3 +439,98 @@ mark.dash{background:#ffd0d0}
 .qc-score.ok{background:var(--ok)} .qc-score.warn{background:var(--warn)} .qc-score.err{background:var(--err)}
 .qc-group{padding:14px 16px}
 :root[data-notips="1"] .help{display:none}
+
+/* ---------- 2.1: подразделы настроек ---------- */
+.set-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 20px;position:sticky;top:0;z-index:5;padding:8px 0;background:linear-gradient(var(--bg) 70%,transparent)}
+[data-glass] .set-tabs{background:none}
+.set-tab{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:999px;padding:8px 16px;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.set-tab:hover{border-color:var(--accent)}
+.set-tab.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.set-sec[hidden]{display:none}
+
+/* ---------- 2.1: карточки не слипаются, даже если обёрнуты в отдельный блок ---------- */
+:is(.card, .note, div:has(> .card)) + div:not(.card):not(.grid):not(.row):not(.note):has(> .card:first-child) > .card:first-child{margin-top:18px}
+div:not(.card):not(.grid):not(.row):has(> .card:last-child) + .card{margin-top:18px}
+.card + .note, .note + .card{margin-top:18px}
+.set-sec > .card:first-child, .set-sec > div:first-child > .card:first-child{margin-top:0}
+.set-sec > .note{margin-bottom:0}
+.cost-warn{display:flex;gap:10px;align-items:flex-start;background:#fff4e0;color:#8a5200}
+.cost-warn.high{background:#fde4e1;color:#9b1c1c}
+[data-theme="dark"] .cost-warn{background:rgba(245,158,11,.14);color:#fcd38a}
+[data-theme="dark"] .cost-warn.high{background:rgba(239,68,68,.16);color:#fca5a5}
+.cost-warn svg{flex:none;margin-top:2px}
+.cmt-box{margin-top:16px;padding:14px 16px;border:1px solid var(--line);border-radius:14px}
+.cmt-range{width:100%;margin:12px 0 4px;accent-color:var(--accent)}
+.cmt-scale{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:6px}
+.g5{grid-template-columns:repeat(5,1fr)}
+@media (max-width:900px){.g5{grid-template-columns:repeat(2,1fr)}}
+.sl-custom{margin-top:12px;padding:14px;border:1px solid var(--line);border-radius:14px}
+.in.color{padding:3px;height:40px;cursor:pointer}
+.sl-logo{height:36px;max-width:120px;object-fit:contain;border-radius:6px;background:#fff;padding:2px}
+.sl-photos{margin-top:16px;padding:14px;border:1px dashed var(--line);border-radius:14px}
+.ph-item{width:150px;display:flex;flex-direction:column;gap:6px;position:relative}
+.ph-item .ph-img{height:96px;border-radius:10px;background:var(--line2) center/cover no-repeat;border:1px solid var(--line)}
+.ph-item .in{padding:5px 8px;font-size:12.5px}
+.ph-item [data-phd]{position:absolute;top:4px;right:4px;background:rgba(0,0,0,.55);color:#fff;padding:3px}
+.ph-add{width:150px;height:96px;border:1px dashed var(--line);border-radius:10px;background:none;color:var(--muted);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;cursor:pointer;font:inherit}
+.ph-add:hover{border-color:var(--accent);color:var(--accent)}
+.zoom-seg{width:auto;flex-wrap:wrap;max-width:620px}
+.zoom-seg label{min-width:58px}
+#bg-job{position:fixed;right:20px;bottom:20px;z-index:60;display:flex;align-items:center;gap:10px;max-width:420px;padding:10px 12px 10px 14px;
+  background:var(--panel);border:1px solid var(--accent);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.18)}
+#bg-job b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
+#bg-job .small{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
+[data-glass] #bg-job{background:rgba(var(--g-tint),.75);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+#bg-job .spin{border-color:var(--accent-soft,#dfe1ff);border-top-color:var(--accent)}
+#rw-mode{width:auto}#rw-mode label{white-space:nowrap;padding-left:16px;padding-right:16px}
+
+/* AI-01: автоподбор моделей */
+.route-grid{display:grid;gap:8px;margin-top:6px}
+.route-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(200px,320px);gap:12px;align-items:center}
+.route-row select{width:100%}
+@media (max-width:760px){.route-row{grid-template-columns:1fr}}
+.foot-model{display:flex;flex-direction:column;gap:3px;font-size:12px}
+.foot-model select{font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--line);background:var(--bg2,transparent);color:inherit;max-width:100%}
+
+/* LAB-06: пример комментариев выбранного уровня */
+.cmt-demo{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:12px;align-items:start;margin-top:6px}
+.cmt-ex{margin:0;padding:8px 10px;border-radius:8px;background:var(--line2);font:12px/1.45 Consolas,"Cascadia Mono",monospace;white-space:pre-wrap;min-height:76px}
+@media (max-width:760px){.cmt-demo{grid-template-columns:1fr}}
+.cmt-scale span{flex:1;text-align:center;line-height:1.2;padding:0 2px}
+.cmt-scale span:first-child{text-align:left} .cmt-scale span:last-child{text-align:right}
+
+/* LAB-07: защищённый оригинал объяснения */
+.ex-orig{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 12px;margin-bottom:8px;border-radius:10px;background:var(--line2);font-size:13px}
+
+/* UI-01: общая сетка. Внутри grid отступы даёт gap, а не margin соседей */
+.grid > .card, .grid > .grid, .grid > .note{margin-top:0}
+/* парные карточки одной строки одинаковой высоты, кнопки прижаты к низу */
+.grid.pair{align-items:stretch}
+.grid.pair > .card{display:flex;flex-direction:column}
+.grid.pair > .card > :last-child:is(.row){margin-top:auto;padding-top:10px}
+.home-grid{align-items:stretch}
+.home-card{display:flex;flex-direction:column}
+/* значки и коды в шапке карточки не переносятся */
+.card-h .badge, .card-h code, .badge.mono{white-space:nowrap}
+.card-h{gap:14px}
+.card-h > div:first-child{min-width:0;flex:1}
+/* одинаковая высота полей и кнопок в одной строке */
+.row > .in, .row > select.in, .row > .btn:not(.sm){min-height:42px}
+.row > .btn.sm{min-height:32px}
+/* UI-01: сетка зависит от ширины рабочей области, а не окна: боковое меню съедает 250px */
+.main{container-type:inline-size;container-name:main}
+@container main (max-width:700px){
+  .page{padding:22px 20px 48px}
+  .g2,.g3,.g4,.g5,.grid.pair{grid-template-columns:1fr !important}
+  .grid[style*="grid-template-columns"]{grid-template-columns:1fr !important}
+  .home-grid{grid-template-columns:1fr}
+  .steps, .stepper{flex-wrap:wrap}
+}
+@container main (min-width:701px) and (max-width:1100px){
+  .g4{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g5{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+/* UI-01: шапка страницы переносится, а не выталкивает «Сохранено» за край */
+.ph{flex-wrap:wrap;row-gap:8px}
+.ph .name{min-width:160px}
+.main{overflow-x:hidden}

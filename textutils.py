@@ -15,7 +15,11 @@ STRUCT_KINDS = [
     (r"^ЗАКЛЮЧЕНИЕ$", "conclusion"),
     (r"^(СПИСОК\s+(ИСПОЛЬЗОВАННЫХ\s+|ИСПОЛЬЗУЕМЫХ\s+|ИСПОЛЬЗОВАННОЙ\s+|ИСПОЛЬЗУЕМОЙ\s+|РЕКОМЕНДУЕМОЙ\s+)?(ИСТОЧНИКОВ|ЛИТЕРАТУРЫ)|БИБЛИОГРАФИЧЕСКИЙ СПИСОК|БИБЛИОГРАФИЯ|ЛИТЕРАТУРА)", "sources"),
     (r"^ПРИЛОЖЕНИ[ЕЯ]\b", "appendix"),
-    (r"^(СОДЕРЖАНИЕ|ОГЛАВЛЕНИЕ)$", "toc"),
+    (r"^(СОДЕРЖАНИЕ|ОГЛАВЛЕНИЕ)( РАБОТЫ| ПРОЕКТА)?$", "toc"),
+    # титульник, задание и календарный план собирает приложение (или их берут готовыми с кафедры): это не разделы
+    # текста, иначе в Word получаются второй титульник и пустые страницы с одним заголовком (DOC-01)
+    (r"^(ТИТУЛЬНЫЙ ЛИСТ|ТИТУЛ|ТИТУЛЬНИК|ЛИСТ ЗАДАНИЯ|ИНДИВИДУАЛЬНОЕ ЗАДАНИЕ|КАЛЕНДАРНЫЙ ПЛАН( ВЫПОЛНЕНИЯ.*)?|"
+     r"ЗАДАНИЕ( НА (КУРСОВ|ВЫПУСКН|ДИПЛОМН|ПРАКТИК)\S*( \S+){0,3})?)$", "toc"),
     (r"^(ABSTRACT|АННОТАЦИЯ НА АНГЛИЙСКОМ.*|АНГЛОЯЗЫЧНЫЙ БЛОК.*|SUMMARY)$", "abstract_en"),
     (r"^(РЕФЕРАТ|АННОТАЦИЯ)$", "abstract"),
     (r"^КЛЮЧЕВЫЕ СЛОВА$", "keywords"),
@@ -216,7 +220,7 @@ class ScannedPDF(FileReadError):
     """В PDF нет текстового слоя: это скан."""
 
 
-MAX_UPLOAD = 60 * 1024 * 1024
+MAX_UPLOAD = 300 * 1024 * 1024  # общий предел из UPLOAD_LIMITS["doc"] в server.py
 
 
 def _strip_rtf(s):
@@ -265,6 +269,38 @@ def _doc_via_office(data, suffix):
             if os.path.exists(out):
                 return open(out, encoding="utf-8", errors="ignore").read()
     return ""
+
+
+def read_stream(filename, f, strict=False):
+    """Как read_bytes, но PDF и DOCX читаются прямо из файла на диске, без копии всего файла в памяти."""
+    name = (filename or "").lower()
+    f.seek(0)
+    if name.endswith(".docx"):
+        from docx import Document
+        try:
+            d = Document(f)
+        except Exception:  # noqa: BLE001
+            raise FileReadError("Файл .docx повреждён или это не Word-документ")
+        parts = [p.text for p in d.paragraphs]
+        for t in d.tables:
+            for row in t.rows:
+                parts.append(" | ".join(c.text.strip() for c in row.cells))
+        text = "\n".join(parts)
+    elif name.endswith(".pdf"):
+        from pypdf import PdfReader
+        try:
+            r = PdfReader(f)
+            text = "\n".join((pg.extract_text() or "") for pg in r.pages)
+        except Exception:  # noqa: BLE001
+            raise FileReadError("PDF не открылся: файл повреждён или защищён паролем")
+        if strict and len(re.sub(r"\s", "", text)) < 200 * max(1, min(len(r.pages), 3)) / 3:
+            raise ScannedPDF("В PDF нет текста, похоже это скан.")
+    else:
+        return read_bytes(filename, f.read(), strict=strict)
+    text = text.replace("\x00", "")
+    if strict and not text.strip():
+        raise FileReadError("В файле не нашлось текста")
+    return text
 
 
 def read_bytes(filename, data, strict=False):
@@ -814,3 +850,37 @@ def parse_format_req(text):
         if 0 <= v <= 2.5:
             out["indent"] = v
     return out
+
+
+# ---------- DOC-02: город и год на титульнике ----------
+CITY_SMALL = {"на", "под", "де", "ла", "ле", "дю", "у", "в"}
+
+
+def fix_city(city):
+    """«уФА» -> «Уфа», «ростов-на-дону» -> «Ростов-на-Дону». Город, введённый нормально, не трогаем.
+    Сокращения вуза здесь не обрабатываются: их регистр сохраняется как введён."""
+    c = re.sub(r"\s+", " ", (city or "").strip()).strip(" ,.")
+    if not c or c.startswith("["):
+        return c
+
+    def ok_word(w):
+        return w[:1].isupper() and (w[1:].islower() or not w[1:])
+    parts = re.split(r"(\s|-)", c)
+    words = [w for w in parts if w and w not in (" ", "-")]
+    if all(ok_word(w) or w.lower() in CITY_SMALL and w.islower() for w in words):
+        return c
+    out = []
+    for i, w in enumerate(parts):
+        if not w or w in (" ", "-"):
+            out.append(w)
+        elif w.lower() in CITY_SMALL and i > 0:
+            out.append(w.lower())
+        else:
+            out.append(w[:1].upper() + w[1:].lower())
+    return "".join(out)
+
+
+def city_year(city, year, comma=False):
+    """Строка внизу титульника. По ГОСТ 7.32 «Уфа 2026»; с comma=True «Уфа, 2026», если так требует вуз."""
+    c, y = fix_city(city), str(year or "").strip()
+    return (f"{c}, {y}" if comma else f"{c} {y}") if c and y else (c or y)

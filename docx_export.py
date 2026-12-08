@@ -211,7 +211,8 @@ def _title_page(doc, t, heading, lines):
     for x in bottom:
         last = _line(doc, x[0], align=x[2], bold=x[1], size=x[4], indent=x[3])
     (last or _line(doc)).add_run().add_break(WD_BREAK.PAGE)
-    city_year = " ".join(x for x in [(t.get("city") or "").strip(), (t.get("year") or "").strip() or _t.strftime("%Y")] if x)
+    import textutils as _tu
+    city_year = _tu.city_year(t.get("city"), (t.get("year") or "").strip() or _t.strftime("%Y"), bool(t.get("city_comma")))
     sec = doc.sections[0]
     sec.different_first_page_header_footer = True
     fp = sec.first_page_footer.paragraphs[0]
@@ -287,12 +288,21 @@ def _fill_toc(doc, start_page=3):
     width = sec.page_width - sec.left_margin - sec.right_margin
     anchor = marker._p
     paras = []
+    from docx.enum.style import WD_STYLE_TYPE
+    for lvl in (1, 2, 3):  # встроенные стили содержания Word «toc 1..3»: содержание структурное, а не просто текст
+        name = f"toc {lvl}"
+        if name not in [s.name for s in doc.styles]:
+            st = doc.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+            st.base_style = doc.styles["Normal"]
+            st.paragraph_format.first_line_indent = Cm(0)
+            st.paragraph_format.left_indent = Cm(0.6 * (lvl - 1))
+            st.paragraph_format.space_after = Pt(0)
     for lvl, text, page in entries:
         p = OxmlElement("w:p")
         anchor.addprevious(p)
         from docx.text.paragraph import Paragraph
         par = Paragraph(p, marker._parent)
-        par.style = doc.styles["Normal"]
+        par.style = doc.styles[f"toc {min(3, lvl)}"]
         pf = par.paragraph_format
         pf.first_line_indent = Cm(0)
         pf.left_indent = Cm(0.6 * (lvl - 1))
@@ -791,8 +801,13 @@ def is_result_placeholder(line):
 LAB_HEAD_RE = re.compile(r"^(?:\*\*|__)?\s*(?:\d+[.)]\s*)?((?:Цель|Задание|Постановка задачи|Ход|Выполнение|Теоретическ|Описание|Результат|Тестирование|Вывод|Заключение|Контрольные вопросы|Ответы на контрольные|Листинг|Алгоритм|Блок-схема|Список литературы|Список использованных)[^.!?]{0,60}?)\s*:?\s*(?:\*\*|__)?$", re.I)
 
 
-def build_lab_docx(lab, fmt=None, title=True, listing=True, fix=True, shots_dir=None, fig_dir=None):
-    doc = Document()
+def build_lab_docx(lab, fmt=None, title=True, listing=True, fix=True, shots_dir=None, fig_dir=None, title_tpl=None):
+    """title_tpl: титульник из принятой работы (docx одной страницей), LAB-02. Тогда документ строится поверх него."""
+    smp = lab.get("sample") or {}
+    if smp.get("use_format") and smp.get("format"):  # LAB-01: оформление как в образце
+        fmt = {**(fmt or DEFAULT_FMT), **{k: v for k, v in smp["format"].items() if k in DEFAULT_FMT}}
+    tpl_ok = bool(title and title_tpl and smp.get("use_title", True))
+    doc = Document(io.BytesIO(title_tpl)) if tpl_ok else Document()
     _setup(doc, fmt)
     doc._figs = {"map": lab.get("figures") or {}, "dir": fig_dir, "n": 0}
     doc._refmap = number_map([lab.get("report") or ""])
@@ -808,7 +823,15 @@ def build_lab_docx(lab, fmt=None, title=True, listing=True, fix=True, shots_dir=
             lines.append((f"на тему: «{lab['title']}»", False))
         if lab.get("variant"):
             lines.append((f"Вариант {lab['variant']}", False))
-        _title_page(doc, t, "ОТЧЁТ", lines)
+        if tpl_ok:
+            import docx_tools
+            import time as _t
+            docx_tools.fill_title(doc, {"number": lab.get("number"), "title": lab.get("title"), "variant": lab.get("variant"),
+                                        "discipline": lab.get("discipline"), "year": t.get("year") or _t.strftime("%Y")})
+            last = doc.paragraphs[-1] if doc.paragraphs else doc.add_paragraph()
+            last.add_run().add_break(WD_BREAK.PAGE)
+        else:
+            _title_page(doc, t, "ОТЧЁТ", lines)
 
     sections, cur = [], None
     for line in (lab.get("report") or "").split("\n"):
@@ -1100,3 +1123,33 @@ def build_template_docx(kind, name, text, t, fmt=None):
             _highlight_runs(p, s)
     _page_numbers(doc, skip_first=kind != "article")
     return _save(doc)
+
+
+def fix_toc_pages(docx_path, pdf_path):
+    """Номера страниц в содержании по готовому PDF. Возвращает True, если что-то поменялось и docx перезаписан."""
+    import pypdf
+    from docx import Document as _D
+    pages = [(pg.extract_text() or "") for pg in pypdf.PdfReader(str(pdf_path)).pages]
+    norm = lambda s: re.sub(r"\s+", " ", s).strip().lower()  # noqa: E731
+    d = _D(str(docx_path))
+    toc = [p for p in d.paragraphs if (p.style.name or "").startswith("toc ")]
+    if not toc:
+        return False
+    toc_page = next((i for i, t in enumerate(pages) if "СОДЕРЖАНИЕ" in t), 0)
+    changed, cur = False, toc_page + 1
+    for par in toc:
+        title = par.text.split("\t")[0].strip()
+        num_run = next((r for r in reversed(par.runs) if r._r.get(qn("w:rsidR")) == "00TOC000"), None)
+        if not title or num_run is None:
+            continue
+        key = norm(title)[:40]
+        found = next((i for i in range(cur, len(pages)) if any(norm(ln).startswith(key) for ln in pages[i].split("\n"))), None)
+        if found is None:
+            continue
+        cur = found
+        if num_run.text != str(found + 1):
+            num_run.text = str(found + 1)
+            changed = True
+    if changed:
+        d.save(str(docx_path))
+    return changed

@@ -73,12 +73,14 @@ function batchSetup() {
       <input type="file" id="bmat-file" accept=".pdf,.docx,.txt" multiple hidden>
       <div class="row" style="margin-top:10px"><button class="btn sm" data-ocr="batch">📷 Методичка с фото</button><span class="small muted">сфотографируй страницы, можно до 10 за раз</span></div></div>
     <div class="card"><div class="card-h"><div><h2>Что нужно для каждой работы</h2><p>Применится ко всем лабораторным пакета.</p></div></div>
-      <div class="grid g2" style="gap:12px">${LAB_OPTS.map(([k, t]) => `<label class="switch"><input type="checkbox" data-bind="options.${k}" ${B.options[k] ? 'checked' : ''}><i></i>${t}</label>`).join('')}</div></div>
+      <div class="grid g2" style="gap:12px">${LAB_OPTS.map(([k, t]) => `<label class="switch"><input type="checkbox" data-bind="options.${k}" ${B.options[k] ? 'checked' : ''}><i></i>${t}</label>`).join('')}</div>
+      ${commentBox(B.options)}</div>
   </div>
   <div class="card"><div class="grid g2">
     <label class="f"><span>Пожелания к решениям</span><textarea class="ta" rows="3" data-bind="wishes" placeholder="Например: без сторонних библиотек, код попроще">${esc(B.wishes)}</textarea></label>
     <label class="f"><span>Пожелания к отчётам</span><textarea class="ta" rows="3" data-bind="style_wishes" placeholder="Например: выводы по 3-4 предложения">${esc(B.style_wishes)}</textarea></label></div></div>
   <div class="row" style="justify-content:flex-end;margin-top:20px"><button class="btn primary big" id="b-find">${ic('search')}${B.items.length ? 'К списку работ' : 'Найти лабораторные в методичке'} ${ic('arrow')}</button></div>`;
+  bindCommentBox(root, B.options);
   bindFields(root, B, () => batchSave(B));
   const drawMats = () => { $('#bmats').innerHTML = B.materials.map((m, i) => `<div class="row" style="padding:10px 12px;border:1px solid var(--line);border-radius:12px;margin-bottom:8px">${ic('book')}<div style="flex:1;min-width:0"><b style="word-break:break-all">${esc(m.name)}</b><div class="small muted">${fmt((m.text || '').length)} символов</div>${matPdfToggle(m, i, 'batches')}</div><button class="btn sm ghost danger" data-bm="${i}">${ic('x', 15)}</button></div>`).join(''); };
   drawMats();

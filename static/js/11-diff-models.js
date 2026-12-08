@@ -104,7 +104,7 @@ function bindModels(s) {
     await api.put('/api/settings', { task_models: tm }); s.task_models = tm; toast('Модели по задачам сохранены', 'ok', 1500);
   }, 700);
   card.addEventListener('input', e => { if (e.target.dataset.mk) saveMain(e.target); if (e.target.dataset.tm !== undefined) saveTasks(); });
-  $('#m-auto').onclick = async () => {
+  if ($('#m-auto')) $('#m-auto').onclick = async () => {
     const b = $('#m-auto'); b.disabled = true; b.innerHTML = '<span class="spin"></span>Проверяю модели...';
     try {
       const r = await api.post('/api/models/autodetect', {});

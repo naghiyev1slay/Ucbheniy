@@ -35,12 +35,13 @@ def ocr_pdf(data, name):
 
 
 async def read_upload(file: UploadFile, ocr: int = 0):
-    data = await file.read()
+    check_upload(file, "doc")  # размер до чтения, PDF и DOCX дальше читаются с диска потоком
     try:
-        return tu.read_bytes(file.filename, data, strict=True)
+        return tu.read_stream(file.filename, file.file, strict=True)
     except tu.ScannedPDF:
         if ocr:
-            return ocr_pdf(data, file.filename)
+            await file.seek(0)
+            return ocr_pdf(await file.read(), file.filename)
         raise HTTPException(409, "SCAN: В PDF нет текста, похоже это скан. Его может прочитать Claude: это стоит дороже обычного запроса.")
     except tu.FileReadError as e:
         raise HTTPException(400, str(e))
@@ -82,16 +83,19 @@ async def upload_manual(pid: str, file: UploadFile = File(...), ocr: int = 0):
     pf.unlink(missing_ok=True)
     p["manual_pdf"] = None
     if file.filename.lower().endswith(".pdf"):
-        await file.seek(0)
-        data = await file.read()
+        size = upload_size(file)
         try:
             from pypdf import PdfReader
-            pages = len(PdfReader(io.BytesIO(data)).pages)
+            file.file.seek(0)
+            pages = len(PdfReader(file.file).pages)
         except Exception:  # noqa: BLE001
             pages = 0
-        if data and len(data) <= PDF_MAX_BYTES:
-            pf.write_bytes(data)
-            p["manual_pdf"] = {"pages": pages, "size": len(data), "fits": 0 < pages <= PDF_MAX_PAGES}
+        if 0 < size <= PDF_MAX_BYTES:  # целиком Claude принимает до 32 МБ; больший PDF работает текстом
+            import shutil
+            file.file.seek(0)
+            with open(pf, "wb") as out:
+                shutil.copyfileobj(file.file, out, 1024 * 1024)
+            p["manual_pdf"] = {"pages": pages, "size": size, "fits": 0 < pages <= PDF_MAX_PAGES}
     save_project(p)
     return {"manual_name": file.filename, "chars": len(p["manual"]), "cut": cut,
             "empty": len(text.strip()) < 200,
@@ -101,7 +105,7 @@ async def upload_manual(pid: str, file: UploadFile = File(...), ocr: int = 0):
 @app.post("/api/projects/{pid}/plagiat_report")
 async def plagiat_report(pid: str, file: UploadFile = File(...)):
     """Отчёт Антиплагиата (PDF или Word с цветной разметкой): отмеченные куски привязываются к абзацам работы."""
-    data = await file.read()
+    data = await read_limited(file, "report")
     name = file.filename.lower()
     try:
         if name.endswith(".pdf"):
@@ -204,7 +208,7 @@ async def format_from_sample(file: UploadFile = File(...)):
     """Оформление по образцу: принятая работа (.docx) задаёт шрифт, интервалы, отступы и поля."""
     if not file.filename.lower().endswith(".docx"):
         raise HTTPException(400, "Нужен файл Word .docx. Старый .doc сначала пересохрани в Word как .docx.")
-    data = await file.read()
+    data = await read_limited(file, "docx")
     try:
         r = docx_tools.format_from_sample(data)
     except Exception as e:  # noqa: BLE001

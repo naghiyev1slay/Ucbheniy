@@ -12,8 +12,9 @@ window.addEventListener('pagehide', () => {
 renderShell();
 window.addEventListener('hashchange', route);
 window.addEventListener('beforeunload', () => { if (S.P) saveNow(); if (S.L) labSaveNow(); });
-// сначала настройки (стартовая страница, имя, подсказки), потом первая страница
-refreshFoot().finally(() => { if (!location.hash && S.settings && !S.settings.has_key) location.hash = '#/settings'; else route(); });
+// сначала настройки (стартовая страница, имя, подсказки), потом первая страница. Без ключа тоже открывается главная:
+// там есть заметная кнопка «Подключить ключ», а не переброс в настройки при каждом запуске
+refreshFoot().finally(() => route());
 loadDeadlines();
 const isBusy = () => !!(S.busy || S.qRun || S.batch);
 const pingNow = () => api.get('/api/ping?busy=' + (isBusy() ? 1 : 0)).catch(() => {});

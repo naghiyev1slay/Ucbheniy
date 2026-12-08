@@ -170,10 +170,29 @@ async function refsModal() {
     <div class="row" style="gap:6px;margin:8px 0"><span class="badge">источников ${r.entries}</span><span class="badge">упомянуто ${r.refs}</span>${probs.length ? `<span class="badge warn">замечаний ${probs.length}</span>` : '<span class="badge ok">всё в порядке</span>'}</div>
     ${probs.length ? `<ul style="margin:6px 0 0 18px">${probs.map(x => `<li class="small" style="margin-bottom:4px">${esc(x)}</li>`).join('')}</ul>` : '<p class="small">Каждая ссылка ведёт на источник из списка, все источники упомянуты, порядок верный.</p>'}
     <div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px"><button class="btn" data-close>Закрыть</button>
-      ${r.can_renumber ? `<button class="btn primary" id="rf-fix">${ic('wand')}Перенумеровать по порядку упоминания</button>` : ''}</div></div>`;
+      <button class="btn" id="rf-verify" data-btip="Каждая запись ищется в Crossref, Google Книгах, Open Library и OpenAlex по DOI, ISBN и названию. Бесплатно, без модели.">${ic('search')}Сверить с каталогами</button>
+      ${r.can_renumber ? `<button class="btn primary" id="rf-fix">${ic('wand')}Перенумеровать по порядку упоминания</button>` : ''}</div>
+    <div id="rf-ver"></div></div>`;
   document.body.appendChild(bg);
   bg.addEventListener('click', async e => {
     if (e.target === bg || e.target.closest('[data-close]')) { bg.remove(); return; }
+    const vb = e.target.closest('#rf-verify, #rf-mark');
+    if (vb) {
+      const mark = vb.id === 'rf-mark'; vb.disabled = true; vb.innerHTML = '<span class="spin"></span>Сверяю...';
+      try {
+        const v = await api.post(`/api/projects/${S.P.id}/sources_verify`, { mark });
+        if (mark) { S.P = await api.get('/api/projects/' + S.P.id); S.Psnap = snapOf(S.P); renderEditor(); renderToc(); }
+        const ST = { ok: ['ok', 'найдено'], partial: ['warn', 'расхождение'], url: ['', 'сайт открывается'], missing: ['err', 'не найдено'], offline: ['', 'каталоги недоступны'] };
+        $('#rf-ver', bg).innerHTML = `<div class="row wrap" style="gap:6px;margin-top:12px">${Object.entries(v.counts).filter(([, n]) => n).map(([k, n]) => `<span class="badge ${ST[k][0]}">${ST[k][1]}: ${n}</span>`).join('')}</div>
+          <div style="max-height:38vh;overflow:auto;margin-top:8px">${v.items.map(it => `<div class="small" style="padding:6px 0;border-bottom:1px solid var(--line2)">
+            <span class="badge ${ST[it.status][0]}">${ST[it.status][1]}</span> ${esc(it.entry.slice(0, 160))}
+            ${it.note ? `<div class="muted">${esc(it.note)}</div>` : ''}${it.link ? `<div><a href="${esc(it.link)}" target="_blank">${esc(it.source || 'ссылка')}</a></div>` : ''}</div>`).join('')}</div>
+          ${v.counts.missing ? `<div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn sm" id="rf-mark">${ic('alert', 14)}Пометить неподтверждённые в тексте</button></div>` : ''}`;
+        if (mark) toast('Неподтверждённые записи помечены в списке. Исправь или замени их перед сдачей.', 'warn', 6000);
+      } catch (er) { toast(er.message, 'err', 6000); }
+      finally { vb.disabled = false; vb.innerHTML = mark ? 'Пометить неподтверждённые в тексте' : 'Сверить с каталогами'; }
+      return;
+    }
     if (e.target.closest('#rf-fix')) {
       const x = await api.post(`/api/projects/${S.P.id}/refs_renumber`);
       S.P = await api.get('/api/projects/' + S.P.id); S.Psnap = snapOf(S.P); bg.remove(); renderEditor(); renderToc();

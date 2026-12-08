@@ -1,0 +1,48 @@
+# Проверки на каждый push и pull request: pyflakes, импорт сервера и unit-тесты на всех поддерживаемых
+# версиях Python и системах. Прав на запись у этого workflow нет.
+name: Проверки
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12", "3.13"]
+        include:
+          - os: macos-latest
+            python: "3.12"
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      # uv ставится из PyPI; библиотеки ровно по uv.lock, тот же набор, что у пользователей
+      - name: uv и библиотеки
+        run: |
+          python -m pip install -q uv
+          uv lock --check
+          uv sync --frozen --group dev --python ${{ matrix.python }}
+      - name: requirements.txt совпадает с uv.lock
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: |
+          uv export --frozen --no-hashes --no-dev --no-emit-project --no-header -o /tmp/req.txt
+          diff <(grep -v '^#' requirements.txt) /tmp/req.txt
+      - name: pyflakes
+        run: uv run --frozen --no-sync python tools/check.py
+      - name: Импорт сервера
+        run: uv run --frozen --no-sync python -c "import server, hub, codetools, office, quality, procguard; print('ok', open('VERSION').read().strip())"
+      - name: Unit-тесты
+        run: uv run --frozen --no-sync python -m pytest tests -q

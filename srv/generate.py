@@ -121,9 +121,20 @@ def ldoc(lab):
     return ("lab", lab["id"], lab_name(lab))
 
 
-def rewrite_gen(text, wishes, style_wishes, doc=None):
-    llm = make_llm("style_model", doc=doc)
+def skill_block(name, text, mode):
+    """Материалы скилла, если они скачаны и включены в «Настройках». Подбор по всему тексту: один системный промпт на
+    все куски, поэтому он кэшируется."""
+    s = load_settings()
+    if not (s.get("skills") or {}).get({"ru-editor": "editor", "en-ru-translator-adv": "translator"}[name], True):
+        return ""
+    return skillmat.block(name, text[:30000], 7000, academic=(mode != "live"))
+
+
+def rewrite_gen(text, wishes, style_wishes, doc=None, mode="academic"):
+    llm = make_llm("style_model", doc=doc, task="paraphrase")
     chunks = tu.split_chunks(text)
+    prompts.PROFILE["_ctx_style_mode"] = mode
+    mats = skill_block("ru-editor", text, mode)
     prev_out = ""
     for i, chunk in enumerate(chunks):
         if i:
@@ -137,7 +148,7 @@ def rewrite_gen(text, wishes, style_wishes, doc=None):
                 ctx.append(f"Начало следующего куска (его не переписывай, только учти переход):\n<<<\n{chunks[i + 1][:400]}\n>>>")
             prompt += f"\n\nЭто кусок {i + 1} из {len(chunks)} длинного текста. Перепиши только кусок между тегами выше.\n" + "\n\n".join(ctx)
         out = []
-        for piece in llm.stream(prompts.rewrite_system(style_wishes), prompt, min(16000, len(chunk) // 2 + 2500)):
+        for piece in llm.stream(prompts.rewrite_system(style_wishes, mats), prompt, min(16000, len(chunk) // 2 + 2500)):
             out.append(piece)
             yield piece
         prev_out = "".join(out)
@@ -149,9 +160,37 @@ def stream_rewrite(body: dict):
     if not text.strip():
         return JSONResponse({"error": "Пустой текст"}, status_code=400)
     style = body.get("style_wishes", "")
-    doc = None
+    doc, mode = None, body.get("style_mode") or "academic"
     if body.get("project_id"):
         p = load_project(body["project_id"])
         style = style or p.get("style_wishes", "")
-        doc = pdoc(p)
-    return stream_response(lambda: rewrite_gen(text, body.get("wishes", ""), style, doc))
+        doc, mode = pdoc(p), p.get("style_mode") or "academic"
+    return stream_response(lambda: rewrite_gen(text, body.get("wishes", ""), style, doc, mode))
+
+
+@app.post("/api/stream/translate")
+def stream_translate(body: dict):
+    """Перевод английского текста (источника, статьи) на русский; кусками, с контекстом соседних кусков."""
+    text = body.get("text", "")
+    if not text.strip():
+        return JSONResponse({"error": "Пустой текст"}, status_code=400)
+    mode = body.get("style_mode") or "academic"
+
+    def gen():
+        llm = make_llm("style_model", task="translate")
+        prompts.PROFILE["_ctx_style_mode"] = mode
+        system = prompts.translate_system(skill_block("en-ru-translator-adv", text, mode))
+        chunks = tu.split_chunks(text)
+        prev = ""
+        for i, chunk in enumerate(chunks):
+            if i:
+                yield "\n\n"
+            prompt = prompts.translate_prompt(chunk)
+            if len(chunks) > 1 and prev:
+                prompt += f"\n\nКонец уже переведённого предыдущего куска (термины переводи так же, не повторяй его):\n<<<\n{prev[-700:]}\n>>>"
+            out = []
+            for piece in llm.stream(system, prompt, min(16000, len(chunk) + 3000)):
+                out.append(piece)
+                yield piece
+            prev = "".join(out)
+    return stream_response(gen)

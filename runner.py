@@ -6,6 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import procguard
+
 BOOT = r'''
 import builtins, io, os, runpy, sys
 _real = sys.stdin
@@ -96,6 +98,16 @@ def is_python(lab):
 
 
 PY_OVERRIDE = {"path": ""}
+GUARD = {"on": True, "deny": []}  # защитный режим Python и папки, которые программе лабы читать нельзя (ставит сервер)
+
+
+def guard_env(root):
+    """Окружение программы лабы: без секретов, с защитным режимом и кэшем matplotlib внутри рабочей папки."""
+    env = {k: v for k, v in os.environ.items() if not re.search(r"(KEY|TOKEN|SECRET|PASSWORD|ANTHROPIC|OPENAI)", k, re.I)}
+    env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1", MPLBACKEND="Agg", PYTHONDONTWRITEBYTECODE="1",
+               MPLCONFIGDIR=str(Path(root) / ".mplcfg"), UW_GUARD="1" if GUARD["on"] else "0",
+               UW_DENY=os.pathsep.join(str(x) for x in GUARD["deny"]))
+    return env
 
 
 def python_exe():
@@ -132,11 +144,8 @@ def run_python(files, stdin="", timeout=20):
             t = root / rel
             t.parent.mkdir(parents=True, exist_ok=True)
             t.write_text(f["content"], encoding="utf-8")
-        (root / "_boot.py").write_text(BOOT, encoding="utf-8")
-        # программе лабы не нужны чужие ключи и секреты из переменных окружения
-        env = {k: v for k, v in os.environ.items() if not re.search(r"(KEY|TOKEN|SECRET|PASSWORD|ANTHROPIC|OPENAI)", k, re.I)}
-        env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1", MPLBACKEND="Agg")
-        flags = 0x08000000 if sys.platform.startswith("win") else 0  # без всплывающего окна консоли
+        (root / "_boot.py").write_text(procguard.PY_GUARD + BOOT, encoding="utf-8")
+        env = guard_env(root)
         exe = python_exe()
         if not exe:
             return {"ok": False, "error": "Для запуска кода нужен Python. Установи его с python.org (галочка «Add to PATH») и перезапусти программу."}
@@ -147,8 +156,8 @@ def run_python(files, stdin="", timeout=20):
             return {"ok": bool(g.get("ok")), "code": 0, "stdout": "", "stderr": g.get("error", ""), "entry": entry, "timeout": True,
                     "needs_input": False, "plots": [], "gui": True, "window_png": g.get("png"), "missing_module": ""}
         try:
-            p = subprocess.run(exe + ["_boot.py", entry], cwd=root, input=stdin, capture_output=True,
-                               text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, creationflags=flags)
+            # лимиты памяти и процессов, по тайм-ауту останавливается всё дерево процессов (это не песочница, см. procguard)
+            p = procguard.run(exe + ["_boot.py", entry], cwd=root, input=stdin, timeout=timeout, env=env, text=True)
             out, err, code, to = p.stdout, p.stderr, p.returncode, False
         except subprocess.TimeoutExpired as e:
             out = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")

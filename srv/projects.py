@@ -16,7 +16,12 @@ def new_project():
         "extras": {"defense_speech": "", "defense_questions": "", "slides_plan": ""},
         "files": [], "notes": "", "code_raw": "",
         "slides": [], "slides_theme": "academic", "slides_count": 10, "slides_wishes": "",
+        "slides_title": True, "slides_sources": True, "slides_custom": {"on": False, "accent": "", "bg": "", "title": "", "text": "", "dark_bg": "",
+                                                "font": "", "font_title": "", "layout": "", "logo": "", "logo_all": False}, "slides_photos": [],
         "article": {"authors": "", "journal": "", "journal_req": "", "udk": "", "title": ""},
+        "style_mode": "academic",
+        "vkr": {"degree": "", "assignment": "", "base": "", "goal_tasks": "", "object_subject": "", "methods": "", "novelty": "",
+                "approbation": "", "economics": False, "safety": False},
         "figures": {}, "checklist": [],
         "status": "", "grade": "", "base": False, "status_at": 0, "trainer_log": [], "found_sources": [],
     }
@@ -37,7 +42,7 @@ def load_project(pid):
         saved = storage.read_json(f)
     except ValueError:
         raise HTTPException(500, "Файл работы повреждён. Восстанови его из резервной копии в «Настройках».")
-    for k in ("title", "options", "extras", "export", "article"):
+    for k in ("title", "options", "extras", "export", "article", "vkr", "slides_custom"):
         p[k].update(saved.pop(k, {}) or {})
     p.update(saved)
     return p

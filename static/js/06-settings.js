@@ -14,6 +14,11 @@ function parseParams(t) {
   if (pol) [f.left, f.right, f.top, f.bottom] = pol.slice(1).map(x => { const v = +x.replace(',', '.'); return String(v < 6 ? v * 10 : v); });
   return f;
 }
+const PROV = {
+  anthropic: { name: 'Anthropic напрямую', ph: 'sk-ant-...', hint: 'Ключ вида sk-ant-... из console.anthropic.com. Расход оплачивается с баланса твоего аккаунта Anthropic.' },
+  octava: { name: 'OctavApi', ph: 'ключ из раздела «Ключи» в кабинете OctavApi', hint: 'OctavApi (octavapi.shop): один ключ, оплата в рублях, баланс в токенах. Адрес и формат приложение подставит само, ID модели найдёт кнопка «Проверить ключ».' },
+  custom: { name: 'Другой шлюз', ph: 'ключ шлюза', hint: 'Любой посредник с адресом в формате Anthropic или OpenAI: впиши адрес и формат в блоке «Сеть».' },
+};
 async function renderSettings() {
   S.P = null;
   await refreshFoot();
@@ -21,17 +26,9 @@ async function renderSettings() {
   const opts = sel => s.models.map(m => `<option value="${m.id}" ${m.id === sel ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
   main().innerHTML = `<div class="page" style="max-width:980px"><datalist id="model-ids">${s.models.map(m => `<option value="${m.id}">${esc(m.label)}</option>`).join('')}
     ${(s.gateway_models || []).map(x => `<option value="${x}">шлюз: ${x}</option>`).join('')}</datalist>
-    <h1>Настройки</h1><p class="sub">Всё хранится только на этом компьютере, в папке программы.</p>
-    <div class="card">
-      <div class="card-h"><div><h2>${ic('key')} API-ключ Anthropic</h2><p>Ключ вида sk-ant-... из console.anthropic.com. Расход оплачивается с баланса твоего аккаунта.</p></div>
-        ${s.has_key ? `<span class="badge ok">${ic('check', 13)}подключён ${esc(s.key_hint)}</span>` : '<span class="badge warn">не указан</span>'}</div>
-      <div class="row"><input class="in" type="password" id="key" placeholder="${s.has_key ? 'Вставь новый ключ, чтобы заменить' : 'sk-ant-...'}" autocomplete="off">
-        <button class="btn ghost" id="key-eye" title="Показать">${ic('eye')}</button><button class="btn primary" id="key-save">Сохранить</button></div>
-      ${s.env_key_hint ? `<div class="note" style="margin-top:10px">На компьютере есть ключ в переменной окружения ANTHROPIC_API_KEY (${esc(s.env_key_hint)}). Сам он не используется: возможно, он чужой или рабочий. <button class="btn sm" id="key-env">Использовать его</button></div>` : ''}
-      <div class="row" style="margin-top:12px"><button class="btn" id="key-test">${ic('check')}Проверить связь</button>
-        ${s.has_key ? `<button class="btn ghost danger" id="key-rm">Удалить ключ</button>` : ''}<span id="key-msg" class="small"></span></div>
-    </div>
-    ${s.onedrive ? `<div class="note" style="margin-bottom:16px;background:var(--warn-soft,#fff4e0)">Приложение лежит в папке OneDrive (${esc(s.app_dir)}). OneDrive иногда блокирует файлы во время синхронизации, а файл настроек с ключом уедет в облако. Лучше перенести папку приложения, например в C:\\UchebnyPisatel.</div>` : ''}
+    <h1>Настройки</h1><p class="sub">Всё хранится только на этом компьютере, в папке программы. Учёба отдельно, приложение отдельно.</p>
+    <div class="set-tabs" id="set-tabs"><button class="set-tab" data-st="study">🎓 Учёба</button><button class="set-tab" data-st="look">🎨 Вид и текст</button><button class="set-tab" data-st="ai">🔑 Claude и расход</button><button class="set-tab" data-st="code">💻 Код</button><button class="set-tab" data-st="app">⚙️ Приложение</button></div>
+    <section class="set-sec" data-sec="study">
     <div class="card">
       <div class="card-h"><div><h2>${ic('user')} Профиль студента</h2><p>Подставляется в титульные листы и помогает Claude искать требования и методички твоего вуза.</p></div><span class="saved" id="prof-saved"></span></div>
       <div class="grid g2" id="prof">
@@ -47,6 +44,7 @@ async function renderSettings() {
         <label class="f"><span>Как подписать</span><select class="in" data-p="gender"><option value="" ${pr.gender !== 'f' ? 'selected' : ''}>Выполнил: студент</option><option value="f" ${pr.gender === 'f' ? 'selected' : ''}>Выполнила: студентка</option></select></label>
         <label class="f"><span>Руководитель по умолчанию <em>подставится в новые работы</em></span><input class="in" data-p="supervisor" value="${esc(pr.supervisor || '')}" placeholder="Например: доцент Петров П.П."></label>
         <label class="f"><span>Город</span><input class="in" data-p="city" value="${esc(pr.city)}" placeholder="Например: Краснодар"></label>
+        <label class="f"><span>Город и год внизу титульника</span><select class="in" data-p="city_comma"><option value="" ${!pr.city_comma ? 'selected' : ''}>«Уфа 2026» (ГОСТ 7.32)</option><option value="1" ${pr.city_comma ? 'selected' : ''}>«Уфа, 2026» (если так в образце вуза)</option></select></label>
       </div>
     </div>
     <div class="card">
@@ -73,51 +71,83 @@ async function renderSettings() {
         <input type="file" id="fmt-sample-file" accept=".docx" hidden><span class="saved" id="fmt-saved"></span></div>
       <div id="fmt-sample-res"></div>
     </div>
-    ${lookCard()}
-    <div id="notify-card"></div>
-    ${filterCard(s)}
+    <div id="persona-card"></div>
     <div class="card"><div class="row"><div><h2>Мышечная память и мой стиль</h2><p class="small muted" style="margin:2px 0 0">Переехали в «Базу знаний»: там же сданные работы, эталоны и шаблоны.</p></div><span class="spacer"></span><a class="btn" href="#/knowledge">${ic('library')}Открыть</a></div></div>
-    <div class="card" id="models-card">
-      <div class="card-h"><div><h2>Модели</h2><p>Выбери из списка или впиши своё название модели. Список подсказок включает официальные модели Claude и названия со шлюза.</p></div></div>
-      <div class="grid g3">
-        ${[['m1', 'model', 'Основная (по умолчанию)'], ['m2', 'style_model', 'Стилизация и переписывание'], ['m3', 'search_model', 'Поиск в интернете']].map(([id, k, t]) => `
-        <label class="f"><span>${t}</span><div class="row" style="gap:6px"><input class="in mono" list="model-ids" id="${id}" data-mk="${k}" value="${esc(s[k])}"><button class="btn sm" data-mtest="${id}" title="Проверить">${ic('check', 14)}</button></div></label>`).join('')}</div>
-      <details style="margin-top:16px" ${Object.values(s.task_models || {}).some(Boolean) ? 'open' : ''}><summary style="cursor:pointer;font-weight:600">Модели по задачам <span class="small muted" style="font-weight:400">пусто = основная</span></summary>
-        <div class="grid g4" style="gap:12px;margin-top:12px">${TASK_MODELS.map(([k, t, hint]) => `<label class="f"><span>${t} <em>${hint}</em></span><div class="row" style="gap:6px"><input class="in mono" list="model-ids" data-tm="${k}" value="${esc((s.task_models || {})[k] || '')}" placeholder="как основная"><button class="btn sm" data-mtest-task="${k}" title="Проверить">${ic('check', 14)}</button></div></label>`).join('')}</div>
-        <div class="row wrap" style="margin-top:12px;gap:8px"><button class="btn sm primary" id="m-auto">${ic('sparkles', 14)}Подобрать автоматически</button><span class="small muted">или наборы:</span>${MODEL_PRESETS.map((p, i) => `<button class="btn sm" data-preset="${i}">${esc(p.name)}</button>`).join('')}</div>
-        <p class="small muted" style="margin:10px 0 0">«Подобрать автоматически» проверит, какие модели Claude реально отвечают на твоём ключе (несколько крошечных запросов), и расставит их: код самой сильной, текст и проверку средней, объяснения и тренажёр дешёвой. Если модель задачи вдруг недоступна, приложение само повторит запрос на основной.</p></details>
-      <div class="small" id="m-msg" style="margin-top:10px"></div>
-    </div>
+    </section>
+    <section class="set-sec" data-sec="look">
+    <div id="skillmat-card"></div>
+    ${lookCard()}
+    ${filterCard(s)}
+    </section>
+    <section class="set-sec" data-sec="ai">
     <div class="card">
-      <div class="card-h"><div><h2>Подключение</h2><p>Для официального API оставь как есть. Для ключа от посредника или шлюза впиши адрес из его инструкции.</p></div></div>
-      <label class="f" style="margin-bottom:14px"><span>Формат API</span>
+      <div class="card-h"><div><h2>${ic('key')} Откуда берётся Claude</h2><p>${PROV[s.provider || 'anthropic'].hint}</p></div>
+        ${s.has_key ? `<span class="badge ok">${ic('check', 13)}ключ ${esc(s.key_hint)}</span>` : '<span class="badge warn">ключ не указан</span>'}</div>
+      <div class="seg" id="prov" style="margin-bottom:14px">${Object.entries(PROV).map(([k, v]) => `<label><input type="radio" name="prov" value="${k}" ${(s.provider || 'anthropic') === k ? 'checked' : ''}>${v.name}</label>`).join('')}</div>
+      <div class="row"><input class="in" type="password" id="key" placeholder="${s.has_key ? 'Вставь новый ключ, чтобы заменить' : PROV[s.provider || 'anthropic'].ph}" autocomplete="off">
+        <button class="btn ghost" id="key-eye" title="Показать">${ic('eye')}</button><button class="btn primary" id="key-save">Сохранить</button></div>
+      ${s.env_key_hint ? `<div class="note" style="margin-top:10px">На компьютере есть ключ в переменной окружения ANTHROPIC_API_KEY (${esc(s.env_key_hint)}). Сам он не используется: возможно, он чужой или рабочий. <button class="btn sm" id="key-env">Использовать его</button></div>` : ''}
+      <div class="row wrap" style="margin-top:12px">${s.provider !== 'anthropic' ? `<button class="btn" id="prov-check" data-btip="Запрашивает список моделей: токены не списываются. Заодно находит ID Claude Opus 5.5 на этом ключе.">${ic('check')}Проверить ключ (бесплатно)</button>` : ''}
+        <button class="btn" id="key-test" data-btip="Короткий запрос к модели: спишет несколько токенов">${ic('sparkles')}Проверить ответ модели</button>
+        ${s.has_key ? `<button class="btn ghost danger" id="key-rm">Удалить ключ</button>` : ''}<span id="key-msg" class="small"></span></div>
+      ${s.provider === 'octava' ? `<div class="note" style="margin-top:12px;display:block">Вставляй API-ключ из раздела «Ключи» в кабинете OctavApi, а не промокод: промокод активируется только в кабинете. Адрес подставлен сам: ${esc(s.base_url)} (формат Anthropic, для Claude-моделей). Баланс OctavApi считается в токенах: чтобы приложение показывало остаток, включи ниже в «Расход» пункт «Ключ от посредника с пакетом токенов».</div>` : ''}
+    </div>
+    <div class="card" id="models-card"><div class="card-h"><div><h2>Модель</h2><p>${s.provider === 'octava' && (s.routing || {}).on ? 'Основная модель <b>Claude Opus 5.5</b>. Включён автоподбор по задаче: какие задачи идут на другие модели, видно в карточке ниже.' : 'Все задачи выполняет одна модель: <b>Claude Opus 5.5</b>. Выбор других моделей убран, чтобы качество работ не зависело от настроек.'}</p></div><span class="badge ok mono">${esc(s.model)}</span></div>
+      ${s.provider !== 'anthropic' && s.api_format !== 'openai' ? `<label class="f"><span>ID модели у ${s.provider === 'octava' ? 'OctavApi' : 'шлюза'} <em>у разных шлюзов имя Opus 5.5 пишется по-разному; «Проверить ключ» найдёт его само</em></span>
+        <div class="row" style="gap:6px"><input class="in mono" list="prov-models" id="prov-model" value="${esc(s.provider_model || '')}" placeholder="${esc(s.main_model)}"><datalist id="prov-models"></datalist><button class="btn sm" id="prov-model-save">Сохранить</button></div></label>` : ''}
+      ${s.api_format === 'openai' ? `<label class="f"><span>Название модели на шлюзе <em>только для OpenAI-совместимого шлюза, где имя модели может отличаться</em></span><div class="row" style="gap:6px"><input class="in mono" list="model-ids" id="m1" data-mk="model" value="${esc(s.model)}"><button class="btn sm" data-mtest="m1" title="Проверить">${ic('check', 14)}</button></div></label>` : ''}
+      <div class="small" id="m-msg" style="margin-top:10px"></div></div>
+    ${s.provider === 'octava' ? '<div class="card" id="route-card"></div>' : ''}
+    <div class="card">
+      <div class="card-h"><div><h2>Сеть</h2><p>${s.provider === 'custom' ? 'Адрес и формат своего шлюза.' : 'Прокси нужен, только если без него нет доступа.'}</p></div></div>
+      ${s.provider === 'custom' ? `<label class="f" style="margin-bottom:14px"><span>Формат API</span>
         <div class="seg" id="api-format"><label><input type="radio" name="apif" value="anthropic" ${s.api_format !== 'openai' ? 'checked' : ''}>Anthropic (Claude, Claude Code)</label>
           <label><input type="radio" name="apif" value="openai" ${s.api_format === 'openai' ? 'checked' : ''}>OpenAI-совместимый шлюз</label></div></label>
-      <p class="small muted" style="margin:-6px 0 14px">Если шлюз даёт адрес для Claude Code (ANTHROPIC_BASE_URL), выбирай Anthropic: тогда работает и кэш, и поиск в интернете. Если только для OpenAI-клиентов (Cursor, Codex, OpenCode), выбирай второй вариант. В нём доступны и модели не от Anthropic.</p>
-      <div class="grid g2">
+      <p class="small muted" style="margin:-6px 0 14px">Если шлюз даёт адрес для Claude Code (ANTHROPIC_BASE_URL), выбирай Anthropic: тогда работает и кэш, и поиск в интернете. Если только для OpenAI-клиентов (Cursor, Codex, OpenCode), выбирай второй вариант.</p>` : ''}
+      <div class="grid ${s.provider === 'custom' ? 'g2' : ''}">
         <label class="f"><span>Прокси</span><input class="in" id="proxy" value="${esc(s.proxy)}" placeholder="http://user:pass@host:port"></label>
-        <label class="f"><span>Base URL API</span><input class="in" id="base" value="${esc(s.base_url)}" placeholder="https://api.anthropic.com"></label></div>
+        ${s.provider === 'custom' ? `<label class="f"><span>Base URL API</span><input class="in" id="base" value="${esc(s.base_url)}" placeholder="https://..."></label>` : ''}</div>
       <button class="btn" id="net-save" style="margin-top:14px">Сохранить</button>
     </div>
-    <div id="persona-card"></div>
     <div id="spend-card"></div>
-    <div class="card"><div class="row"><div><h2>Резервные копии и корзина</h2><p class="small muted" style="margin:2px 0 0">Теперь в «Архиве».</p></div><span class="spacer"></span><a class="btn" href="#/archive/backups">${ic('archive')}Открыть</a></div></div>
-    <div id="transfer-card"></div>
-    <div id="update-card"></div>
-    <div class="card"><h2>Python для запуска лаб</h2><p class="small muted" style="margin:2px 0 10px">Сейчас: ${esc(s.python_used || 'не найден')}. Обычно подходит системный Python, в нём есть numpy и другие библиотеки. Можно указать путь к своему python.exe.</p>
-      <div class="row"><input class="in mono" id="py-path" value="${esc(s.python_path || '')}" placeholder="Например: C:\\Python312\\python.exe (пусто = найти самому)"><button class="btn" id="py-save">Сохранить</button></div></div>
+    <div class="card"><div class="card-h"><div><h2>Схемы и рисунки: лимиты</h2><p>Качество схем держится на проверке геометрии и одной перерисовке, а не на лишних токенах. Перед запуском видна оценка расхода.</p></div></div>
+      <div class="grid g4" style="gap:10px">
+        <label class="f"><span>Повторов при ошибке</span><select class="in" data-fg="retries">${[0, 1, 2, 3].map(n => `<option ${+((s.figures || {}).retries ?? 2) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        <label class="f"><span>Схем за один запуск</span><input class="in" type="number" min="1" max="50" data-fg="max_run" value="${(s.figures || {}).max_run ?? 12}"></label>
+        <label class="f"><span>Схем в презентацию за раз</span><input class="in" type="number" min="1" max="30" data-fg="slides_max" value="${(s.figures || {}).slides_max ?? 6}"></label>
+        <label class="f"><span>Потолок за запуск, $ <em>0 = без потолка</em></span><input class="in" type="number" min="0" max="100" step="0.1" data-fg="budget_usd" value="${(s.figures || {}).budget_usd ?? 0}"></label></div></div>
     <div class="card"><h2>Проверка уникальности</h2><p class="small muted" style="margin:2px 0 10px">Ключ API text.ru (userkey) из личного кабинета text.ru. Проверка платная по тарифу text.ru, приложение отправляет текст только по кнопке «Проверить в text.ru».</p>
       <div class="row"><input class="in mono" id="tr-key" type="password" placeholder="${s.has_textru ? 'ключ сохранён' : 'вставь ключ'}"><button class="btn" id="tr-save">Сохранить</button>${s.has_textru ? '<button class="btn ghost danger" id="tr-del">Удалить</button>' : ''}</div></div>
+    </section>
+    <section class="set-sec" data-sec="code">
+    <div class="card"><h2>Python для запуска лаб</h2><p class="small muted" style="margin:2px 0 10px">Сейчас: ${esc(s.python_used || 'не найден')}. Обычно подходит системный Python, в нём есть numpy и другие библиотеки. Можно указать путь к своему python.exe.</p>
+      <div class="row"><input class="in mono" id="py-path" value="${esc(s.python_path || '')}" placeholder="Например: C:\\Python312\\python.exe (пусто = найти самому)"><button class="btn" id="py-save">Сохранить</button></div></div>
     <div class="card"><h2>Код: C# и листинги</h2><p class="small muted" style="margin:2px 0 10px">.NET SDK для запуска C#: ${s.dotnet && s.dotnet.length ? 'найден, версия ' + esc(s.dotnet[0]) : 'не найден. Скачай .NET SDK 8 с dotnet.microsoft.com, чтобы запускать C# и снимать окна WinForms и WPF'}.</p>
       <label class="switch"><input type="checkbox" id="code-vs" ${(s.code || {}).vs_project !== false ? 'checked' : ''}><i></i>Код на C# сохранять готовым проектом Visual Studio (.sln и .csproj)</label>
       <label class="switch" style="margin-top:8px"><input type="checkbox" id="code-img" ${(s.code || {}).listing_images ? 'checked' : ''}><i></i>Листинги в Word картинками с подсветкой, как в Visual Studio</label></div>
+    <div class="card"><div class="card-h"><div><h2>🛡 Запуск кода</h2><p>Программы лаб запускаются на этом компьютере с твоими правами. Это не песочница. Приложение ограничивает память (1,5 ГБ), число процессов и время работы и останавливает все дочерние процессы.</p></div></div>
+      <label class="switch"><input type="checkbox" id="code-guard" ${(s.code || {}).guard !== false ? 'checked' : ''}><i></i>Защитный режим для Python</label>
+      <p class="small muted" style="margin:6px 0 0">Запрещает программе выход в интернет (кроме 127.0.0.1), запуск других программ, запись вне своей папки и чтение чужих файлов, в том числе ключей и настроек этого приложения. Код, который намеренно обходит защиту через ctypes, остановить нельзя. Выключай режим, только если задание требует сети или работы с файлами вне папки, и только для своего кода.</p>
+      ${(s.code || {}).run_ack ? `<button class="btn sm ghost" id="code-ack-reset" style="margin-top:10px">Снова предупреждать перед запуском</button>` : ''}</div>
+    </section>
+    <section class="set-sec" data-sec="app">
+    <div id="notify-card"></div>
+    ${s.onedrive ? `<div class="note" style="margin-bottom:16px;background:var(--warn-soft,#fff4e0)">Приложение лежит в папке OneDrive (${esc(s.app_dir)}). OneDrive иногда блокирует файлы во время синхронизации, а файл настроек с ключом уедет в облако. Лучше перенести папку приложения, например в C:\\UchebnyPisatel.</div>` : ''}
+    <div id="persona-app"></div>
     <div class="card"><div class="row"><div><h2>Папка с готовыми работами</h2><p class="small muted" style="margin:2px 0 0">Сюда сохраняются Word-файлы и код лабораторных.</p></div><span class="spacer"></span>
-      <button class="btn" id="open-exports">${ic('folder')}Открыть</button></div></div></div>`;
+      <button class="btn" id="open-exports">${ic('folder')}Открыть</button></div></div>
+    <div class="card"><div class="row"><div><h2>Резервные копии и корзина</h2><p class="small muted" style="margin:2px 0 0">Теперь в «Архиве».</p></div><span class="spacer"></span><a class="btn" href="#/archive/backups">${ic('archive')}Открыть</a></div></div>
+    <div id="transfer-card"></div>
+    <div id="update-card"></div>
+    </section>
+    </div>`;
   const msg = (t, ok) => { $('#key-msg').innerHTML = `<span style="color:${ok ? 'var(--ok)' : 'var(--err)'}">${esc(t)}</span>`; };
   $('#key-eye').onclick = () => { const k = $('#key'); k.type = k.type === 'password' ? 'text' : 'password'; };
   $('#key-save').onclick = async () => {
     const k = $('#key').value.trim(); if (!k) { toast('Вставь ключ', 'warn'); return; }
-    await api.put('/api/settings', { api_key: k }); toast('Ключ сохранён', 'ok'); renderSettings();
+    await api.put('/api/settings', { api_key: k }); toast('Ключ сохранён', 'ok');
+    if (s.provider !== 'anthropic') { const r = await api.post('/api/settings/provider_models', { apply: !s.provider_model }); toast(r.message, r.ok ? 'ok' : 'warn', 6000); }
+    S.setTab = 'ai'; renderSettings();
   };
   $('#key-test').onclick = async () => {
     const b = $('#key-test'); b.disabled = true; b.innerHTML = '<span class="spin"></span>Проверяю...';
@@ -177,26 +207,52 @@ async function renderSettings() {
     finally { b.disabled = false; b.innerHTML = ic('globe') + 'Найти требования моего вуза'; refreshFoot(); }
   };
   bindModels(s);
-  $('#net-save').onclick = async () => { await api.put('/api/settings', { proxy: $('#proxy').value, base_url: $('#base').value }); toast('Сохранено', 'ok'); };
-  $('#api-format').onchange = async e => { await api.put('/api/settings', { api_format: e.target.value }); toast(e.target.value === 'openai' ? 'Формат: OpenAI-совместимый шлюз' : 'Формат: Anthropic', 'ok', 2500); };
+  if ($('#route-card')) drawRouting(s);
+  $$('[data-fg]').forEach(x => x.onchange = async () => { const st = await api.put('/api/settings', { figures: { [x.dataset.fg]: x.value } }); S.settings = st; x.value = st.figures[x.dataset.fg]; toast('Сохранено', 'ok', 1200); });
+  $('#net-save').onclick = async () => { await api.put('/api/settings', { proxy: $('#proxy').value, ...($('#base') ? { base_url: $('#base').value } : {}) }); toast('Сохранено', 'ok'); };
+  $('#prov').onchange = async e => { await api.put('/api/settings', { provider: e.target.value }); S.setTab = 'ai'; toast(`Подключение: ${PROV[e.target.value].name}`, 'ok', 2000); renderSettings(); };
+  const provCheck = async (apply) => {
+    const r = await api.post('/api/settings/provider_models', { apply });
+    msg(r.message, r.ok);
+    if (r.ok && $('#prov-models')) $('#prov-models').innerHTML = (r.claude.length ? r.claude : r.models).map(x => `<option value="${esc(x)}">`).join('');
+    if (r.ok && apply && r.pick && $('#prov-model')) $('#prov-model').value = r.pick;
+    return r;
+  };
+  if ($('#prov-check')) $('#prov-check').onclick = async () => { const b = $('#prov-check'); b.disabled = true; try { const r = await provCheck(true); if (r.ok && r.pick) { await refreshFoot(); S.setTab = 'ai'; renderSettings().then(() => msg(r.message, true)); } } finally { b.disabled = false; } };
+  if ($('#prov-model-save')) $('#prov-model-save').onclick = async () => { await api.put('/api/settings', { provider_model: $('#prov-model').value.trim() }); toast('ID модели сохранён', 'ok', 1500); refreshFoot(); };
+  if ($('#api-format')) $('#api-format').onchange = async e => { await api.put('/api/settings', { api_format: e.target.value }); toast(e.target.value === 'openai' ? 'Формат: OpenAI-совместимый шлюз' : 'Формат: Anthropic', 'ok', 2500); };
   $('#open-exports').onclick = () => api.post('/api/open', {});
   $('#tr-save').onclick = async () => { await api.put('/api/settings', { textru_key: $('#tr-key').value.trim() }); toast('Ключ text.ru сохранён', 'ok', 1500); renderSettings(); };
   if ($('#tr-del')) $('#tr-del').onclick = async () => { await api.put('/api/settings', { textru_key: '' }); renderSettings(); };
   $('#code-vs').onchange = e => api.put('/api/settings', { code: { vs_project: e.target.checked } });
   $('#code-img').onchange = e => api.put('/api/settings', { code: { listing_images: e.target.checked } });
+  $('#code-guard').onchange = async e => {
+    if (!e.target.checked && !(await confirmBox('Выключить защитный режим?', 'Программа лабы сможет выходить в интернет, запускать другие программы и читать и менять любые твои файлы. Делай это только для своего кода.', 'Выключить', true))) { e.target.checked = true; return; }
+    await api.put('/api/settings', { code: { guard: e.target.checked } }); toast(e.target.checked ? 'Защитный режим включён' : 'Защитный режим выключен', e.target.checked ? 'ok' : 'warn', 2500);
+  };
+  if ($('#code-ack-reset')) $('#code-ack-reset').onclick = async () => { await api.put('/api/settings', { code: { run_ack: false } }); toast('Перед следующим запуском будет предупреждение', 'ok', 2000); S.setTab = 'code'; renderSettings(); };
   $('#py-save').onclick = async () => { await api.put('/api/settings', { python_path: $('#py-path').value.trim() }); toast('Сохранено', 'ok', 1500); renderSettings(); };
   bindFilter(s);
+  renderSkillmat();
+  const tabs = $('#set-tabs');
+  const show = k => { if (!$(`.set-sec[data-sec="${k}"]`)) k = 'study'; $$('.set-sec').forEach(x => x.hidden = x.dataset.sec !== k); $$('.set-tab', tabs).forEach(b => b.classList.toggle('on', b.dataset.st === k)); try { localStorage.setItem('set_tab', k); } catch {} };
+  tabs.onclick = e => { const b = e.target.closest('[data-st]'); if (b) { show(b.dataset.st); window.scrollTo(0, 0); } };
+  let first = S.setTab || ''; S.setTab = '';
+  if (!first) { try { first = localStorage.getItem('set_tab') || ''; } catch {} }
+  show(s.has_key ? (first || 'study') : 'ai');
   renderSpend(s); renderBackups(s); renderStyle(s); renderUpdate(); renderMemory(); bindLook(); renderNotify(s); renderTransfer(); renderPersona(s);
 }
 
 // ---------- архивы ----------
 function zipState(kind) {
-  try { return Object.assign({ mode: 'all', doc: true, code: true, extras: true }, JSON.parse(localStorage.getItem('zip_' + kind) || '{}')); }
-  catch { return { mode: 'all', doc: true, code: true, extras: true }; }
+  const def = { mode: kind === 'labs' ? 'per_lab' : 'all', doc: true, code: true, extras: true };  // LAB-04: по архиву на лабу
+  try { return Object.assign(def, JSON.parse(localStorage.getItem('zip_' + kind) || '{}')); }
+  catch { return def; }
 }
 function zipControls(kind, z) {
   const isP = kind === 'project', isMany = kind === 'labs';
-  return `<div class="seg" style="margin-bottom:12px">
+  return `<div class="seg" style="margin-bottom:12px;flex-wrap:wrap">
+      ${isMany ? `<label><input type="radio" name="zmode-${kind}" value="per_lab" ${z.mode === 'per_lab' ? 'checked' : ''}>Архив на каждую лабу</label>` : ''}
       <label><input type="radio" name="zmode-${kind}" value="all" ${z.mode === 'all' ? 'checked' : ''}>Одним архивом</label>
       <label><input type="radio" name="zmode-${kind}" value="separate" ${z.mode === 'separate' ? 'checked' : ''}>${isP ? 'Программа и документы отдельно' : 'Код и отчёты отдельно'}</label></div>
     <div class="grid" style="gap:10px">
@@ -319,6 +375,7 @@ function explainCard() {
   return `<div class="card editor" id="explain-card" style="min-height:420px">
     <div class="ed-h"><div style="flex:1"><h2>🧸 Объяснение для Obsidian</h2><div class="small muted">Очень простое объяснение работы с аналогиями, схемой и вопросами преподавателя. Сохраняется как .md.</div></div>
       <div class="tools" id="ex-tools"></div></div>
+    <div id="ex-orig"></div>
     <textarea class="ta body mono" id="ex" style="min-height:300px" placeholder="Нажми «Объяснить», чтобы получить шпаргалку.">${esc(L.explain || '')}</textarea>
     <div class="row"><span class="badge" id="ex-stat">${fmt(words(L.explain || ''))} слов</span><span class="spacer"></span>
       <button class="btn sm" id="ex-hist">${ic('history', 15)}История</button><button class="btn sm" id="ex-copy">${ic('copy', 15)}Копировать</button></div></div>`;
@@ -338,13 +395,112 @@ function bindExplain() {
       snap('lab', L.id, 'explain', old, 'до перезаписи');
       try {
         L.explain = (await streamPost('/api/stream/lab_explain', { lab_id: L.id }, t => { ex.value = t; ex.scrollTop = ex.scrollHeight; }, S.abort.signal)).trim();
-        await labSaveNow(); toast('Объяснение готово', 'ok', 2500);
+        await labSaveNow();
+        // LAB-07: готовый текст фиксируется оригиналом, дальше правится редакция
+        try { const r = await api.post(`/api/labs/${L.id}/explain_freeze`, { text: L.explain }); L.explain_orig = r.explain_orig; } catch {}
+        drawOrig(); toast('Объяснение готово. Оригинал сохранён, правки пойдут в твою редакцию', 'ok', 3500);
       } catch (e) { if (e.name !== 'AbortError') { toast(esc(e.message), 'err', 7000); L.explain = old; } else await labSaveNow(); }
       finally { S.busy = null; S.abort = null; ex.value = L.explain || ''; $('#ex-stat').textContent = `${fmt(words(L.explain || ''))} слов`; tools(); refreshFoot(); }
     };
   };
+  const drawOrig = () => {
+    const O = L.explain_orig || {}, box = $('#ex-orig'); if (!box) return;
+    if (!O.text) { box.innerHTML = ''; return; }
+    const same = (O.text || '').trim() === (L.explain || '').trim();
+    box.innerHTML = `<div class="ex-orig"><span>🔒 Оригинал от ${new Date(O.at * 1000).toLocaleString('ru')} защищён от правок. Ниже ${same ? 'твоя редакция, пока совпадает с оригиналом' : '<b>твоя редакция</b>, она отличается от оригинала'}.</span>
+      <span class="spacer"></span><button class="btn sm ghost" id="ex-o-view">${ic('eye', 15)}Оригинал</button>${same ? '' : `<button class="btn sm ghost" id="ex-o-back">${ic('history', 15)}Вернуть оригинал в редакцию</button>`}</div>`;
+    $('#ex-o-view').onclick = () => origModal(O, L);
+    if ($('#ex-o-back')) $('#ex-o-back').onclick = async () => {
+      if (!(await confirmBox('Вернуть оригинал?', 'Твоя редакция уйдёт в историю версий, её можно будет восстановить.', 'Вернуть'))) return;
+      snap('lab', L.id, 'explain', L.explain, 'моя редакция до возврата оригинала');
+      L.explain = O.text; ex.value = O.text; await labSaveNow(); drawOrig(); $('#ex-stat').textContent = `${fmt(words(ex.value))} слов`;
+    };
+  };
+  drawOrig();
   tools();
-  ex.oninput = () => { L.explain = ex.value; labSave(); $('#ex-stat').textContent = `${fmt(words(ex.value))} слов`; };
+  let tm = null;
+  ex.oninput = () => { L.explain = ex.value; labSave(); $('#ex-stat').textContent = `${fmt(words(ex.value))} слов`; clearTimeout(tm); tm = setTimeout(drawOrig, 600); };
   $('#ex-copy').onclick = () => navigator.clipboard.writeText(ex.value).then(() => toast('Скопировано', 'ok', 1500));
   $('#ex-hist').onclick = () => historyModal('lab', L.id, 'explain', 'Объяснение', L.explain, async v => { L.explain = v; ex.value = v; await labSaveNow(); });
+}
+
+
+// ---------- материалы из скиллов Claude для редактуры и перевода ----------
+async function renderSkillmat() {
+  const el = $('#skillmat-card'); if (!el) return;
+  let r; try { r = await api.get('/api/skillmat'); } catch { return; }
+  const key = { 'ru-editor': 'editor', 'en-ru-translator-adv': 'translator' };
+  el.innerHTML = `<div class="card"><div class="card-h"><div><h2>📚 Материалы для редактуры и перевода</h2>
+    <p>Подробные правила и примеры из скиллов Claude <a href="${esc(r.repo)}" target="_blank">miolamio/claude-skills</a>. Файлы скачиваются с GitHub автора к тебе в папку data и в код приложения не входят: у репозитория нет лицензии на распространение. Перед запросом приложение берёт из них только подходящие куски, около 7000 знаков.</p></div></div>
+    ${r.items.map(it => `<div class="row wrap skm-row" style="gap:10px;padding:10px 0;border-top:1px solid var(--line)">
+      <div style="flex:1;min-width:220px"><b>${esc(it.title)}</b><div class="small muted">${esc(it.use)}</div>
+        <div class="small ${it.have ? '' : 'muted'}">${it.have ? `Скачано ${esc(it.date)}, ${Math.round(it.bytes / 1024)} КБ` : 'Не скачано: работают встроенные правила'}</div></div>
+      ${it.have ? `<label class="switch"><input type="checkbox" data-skm-on="${key[it.id]}" ${(r.on || {})[key[it.id]] !== false ? 'checked' : ''}><i></i>Использовать</label>` : ''}
+      <button class="btn sm" data-skm-dl="${it.id}">${ic('download', 14)}${it.have ? 'Обновить' : 'Подтянуть с GitHub'}</button>
+      ${it.have ? `<button class="btn sm ghost danger" data-skm-rm="${it.id}" title="Удалить файлы">${ic('trash', 14)}</button>` : ''}</div>`).join('')}
+    <p class="small muted" style="margin:10px 0 0">Правила о тире, кавычках и букве «ё» из материалов не применяются: типографику задают твои настройки. Для научного стиля из инфостиля берётся только борьба со штампами ИИ, заумью и пустыми словами.</p></div>`;
+  el.onclick = async e => {
+    const dl = e.target.closest('[data-skm-dl]'), rm = e.target.closest('[data-skm-rm]');
+    if (dl) { dl.disabled = true; dl.textContent = 'Скачиваю...';
+      try { const x = await api.post(`/api/skillmat/${dl.dataset.skmDl}/download`, {}); toast(`Скачано файлов: ${x.files}, кусков для подбора: ${x.chunks}`, 'ok', 3000); } catch (er) { toast(er.message, 'err', 6000); }
+      renderSkillmat(); }
+    if (rm && await confirmBox('Удалить материалы?', 'Файлы удалятся из папки data. Вернуть их можно кнопкой «Подтянуть с GitHub».', 'Удалить', true)) { await api.del(`/api/skillmat/${rm.dataset.skmRm}`); renderSkillmat(); }
+  };
+  el.onchange = async e => { const k = e.target.dataset.skmOn; if (k) { await api.put('/api/settings', { skills: { [k]: e.target.checked } }); toast('Сохранено', 'ok', 1200); } };
+}
+
+
+// AI-01: автоподбор модели по назначению задачи (только OctavApi, по умолчанию выключен)
+async function drawRouting(s) {
+  const card = $('#route-card'); if (!card) return;
+  const R = s.routing || {}, C = s.route_classes || {}, cat = R.catalog || [];
+  const opt = (v, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(v || 'основная модель')}</option>`;
+  const sel = (k, cur) => `<select class="in mono" data-rc="${k}" ${cat.length ? '' : 'disabled'}>${['', ...cat].map(v => opt(v, cur)).join('')}</select>`;
+  let rep = { events: [], stats: [] }; try { rep = await api.get('/api/routing/report'); } catch {}
+  card.innerHTML = `<div class="card-h"><div><h2>Автоподбор модели по задаче</h2><p>Дорогая модель только там, где она нужна: план и аналитика, программирование. Вычитка и перевод идут через дешёвую.</p></div>
+      <label class="switch"><input type="checkbox" id="rt-on" ${R.on ? 'checked' : ''} ${cat.length ? '' : 'disabled'}><i></i>Включить</label></div>
+    ${cat.length ? '' : '<div class="note warn">Сначала загрузи каталог: модели и их ID берутся только из того, что реально есть на твоём ключе OctavApi.</div>'}
+    <div class="route-grid">${Object.entries(C).map(([k, c]) => { const v = (R.classes || {})[k] || ''; return `<div class="route-row"><span>${esc(c.label)}${/fable|mythos/i.test(v) ? ' <span class="cost-warn">дороже Opus примерно в 2 раза</span>' : /haiku/i.test(v) ? ' <span class="small muted">дешевле Opus в десятки раз</span>' : ''}</span>${sel(k, v)}</div>`; }).join('')}
+      <div class="route-row"><span><b>Резерв</b>, если модели класса нет или она не ответила</span>${sel('_fb', R.fallback || '')}</div></div>
+    <div class="row wrap" style="gap:8px;margin-top:12px"><button class="btn sm" id="rt-cat">${ic('refresh')}${cat.length ? 'Обновить каталог' : 'Загрузить каталог'}</button>
+      <button class="btn sm primary" id="rt-save" ${cat.length ? '' : 'disabled'}>Сохранить</button>
+      <span class="small muted">${cat.length ? `Моделей в каталоге: ${cat.length}${R.catalog_at ? ', обновлён ' + new Date(R.catalog_at * 1000).toLocaleDateString('ru') : ''}` : ''}</span></div>
+    <p class="small muted" style="margin-top:8px">Модель выбирается на каждый запрос целиком и внутри него не меняется. Ручной выбор на время работы: внизу слева, под расходом. Переход на резерв пишется в журнал ниже.</p>
+    ${rep.stats.length ? `<details style="margin-top:10px"><summary class="small"><b>Расход по моделям и задачам</b></summary><table class="tbl small" style="margin-top:6px"><tr><th>Модель</th><th>Задачи</th><th>Запросов</th><th>Токены вход/выход</th><th>Кэш</th><th>Средняя задержка</th><th>Повторы</th><th>$</th></tr>
+      ${rep.stats.map(x => `<tr><td class="mono">${esc(x.model)}</td><td>${esc(x.label)}</td><td>${x.req}</td><td>${x.in.toLocaleString('ru')} / ${x.out.toLocaleString('ru')}</td><td>${(x.cr + x.cw).toLocaleString('ru')}</td><td>${(x.avg_ms / 1000).toFixed(1)} с</td><td>${x.retries}</td><td>${x.cost.toFixed(3)}</td></tr>`).join('')}</table></details>` : ''}
+    ${rep.events.length ? `<details style="margin-top:6px"><summary class="small"><b>Журнал маршрутизатора</b> (${rep.events.length})</summary><ul class="small" style="margin:6px 0 0 18px">${rep.events.map(e => `<li>${new Date(e.t * 1000).toLocaleString('ru')}: ${esc((C[e.cls] || {}).label || e.cls)}, ${esc(e.why)}</li>`).join('')}</ul></details>` : ''}`;
+  $('#rt-cat', card).onclick = async () => {
+    const b = $('#rt-cat', card); b.disabled = true; b.innerHTML = '<span class="spin"></span>Загружаю...';
+    try { const r = await api.post('/api/routing/catalog'); toast(esc(r.message), r.ok ? (r.missing && r.missing.length ? 'warn' : 'ok') : 'err', 7000); if (r.ok) { S.settings = await api.get('/api/settings'); drawRouting(S.settings); } }
+    finally { b.disabled = false; }
+  };
+  const save = async () => {
+    const classes = {}; $$('[data-rc]', card).forEach(x => { if (x.dataset.rc !== '_fb') classes[x.dataset.rc] = x.value; });
+    const fb = $('[data-rc="_fb"]', card).value;
+    const st = await api.put('/api/settings', { routing: { on: $('#rt-on', card).checked, classes, fallback: fb } });
+    S.settings = st; toast(st.routing.on ? 'Автоподбор включён' : 'Автоподбор выключен: всё идёт через основную модель', 'ok', 2500); refreshFoot();
+  };
+  $('#rt-save', card).onclick = save;
+  $('#rt-on', card).onchange = save;
+}
+
+function origModal(O, L) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal" style="width:min(820px,94vw);max-height:calc(var(--vh)*90);display:flex;flex-direction:column">
+    <div class="row"><h2>🔒 Оригинал объяснения</h2><span class="spacer"></span><button class="btn ghost sm" data-close>${ic('x', 16)}</button></div>
+    <p class="small muted">Сохранён ${new Date(O.at * 1000).toLocaleString('ru')}, ${fmt(O.words || words(O.text))} слов. Только чтение: правки делаются в редакции.</p>
+    <textarea class="ta mono" readonly style="flex:1;min-height:360px">${esc(O.text)}</textarea>
+    <div class="row" style="margin-top:12px;gap:8px"><span class="spacer"></span><button class="btn sm" data-copy>${ic('copy', 15)}Копировать</button><button class="btn sm primary" data-md>${ic('download', 15)}Скачать .md</button></div></div>`;
+  document.body.appendChild(bg);
+  bg.addEventListener('click', e => {
+    if (e.target === bg || e.target.closest('[data-close]')) bg.remove();
+    if (e.target.closest('[data-copy]')) navigator.clipboard.writeText(O.text).then(() => toast('Скопировано', 'ok', 1500));
+    if (e.target.closest('[data-md]')) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([O.text], { type: 'text/markdown;charset=utf-8' }));
+      a.download = `Объяснение ${(L.name || 'лабораторной').replace(/[\\/:*?"<>|]/g, '')} (оригинал).md`; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    }
+  });
 }

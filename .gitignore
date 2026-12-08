@@ -6,6 +6,7 @@ prompts.json
 
 # окружение и сборка
 .venv/
+.uv/
 venv/
 __pycache__/
 *.pyc
@@ -19,3 +20,5 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+.update_staging/
+.update_rollback/

@@ -24,7 +24,7 @@ def _norm(s):
 
 
 def key(entry):
-    return hashlib.sha1(_norm(entry).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1(_norm(entry).encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
 
 
 def parse(entry):
@@ -63,17 +63,35 @@ def judge(p, found):
     ts = _sim(p["title"], found.get("title", ""))
     if ts < 0.72:
         return None
-    issues = []
+    issues, conflicts = [], []
     fy = found.get("year")
     if p["year"] and fy and abs(int(p["year"]) - int(fy)) > 1:
         issues.append(f"год в каталоге {fy}, в записи {p['year']}")
+        conflicts.append({"field": "год", "entry": str(p["year"]), "catalog": str(fy)})
     if p["surname"] and found.get("authors"):
         if not any(_norm(p["surname"]) in _norm(a) for a in found["authors"]):
             issues.append(f"автор в каталоге: {', '.join(found['authors'][:3])}")
+            conflicts.append({"field": "автор", "entry": p["surname"], "catalog": ", ".join(found["authors"][:3])})
     status = "ok" if not issues and ts >= 0.8 else "partial"
     return {"status": status, "source": found.get("source", ""), "link": found.get("link", ""),
             "found": {"title": found.get("title", ""), "authors": found.get("authors", [])[:4], "year": fy},
+            "conflicts": conflicts, "scope": "metadata",
             "note": "; ".join(issues) or ("название совпадает не полностью" if status == "partial" else "")}
+
+
+# 2.3.2: статусы для пользователя. Внутренние ok/partial/url/offline/missing остались ради кэша прошлых проверок
+STD = {"ok": "verified", "partial": "partially_verified", "url": "partially_verified", "offline": "unavailable", "missing": "unverified"}
+STD_NAMES = {"verified": "подтверждён", "partially_verified": "подтверждён частично", "conflict": "расхождение с каталогом",
+             "unverified": "не найден", "unavailable": "каталоги недоступны"}
+
+
+def std_status(r):
+    """verified, partially_verified, conflict, unverified, unavailable. Конфликт метаданных важнее «частично»."""
+    if not r:
+        return ""
+    if r.get("conflicts"):
+        return "conflict"
+    return STD.get(r.get("status"), "unverified")
 
 
 # ---------- каталоги ----------

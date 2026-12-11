@@ -40,8 +40,9 @@ async def ocr(files: list[UploadFile] = File(...)):
     try:
         llm = make_llm(task="plan", doc=("ocr", "photos", "Распознавание фото"))
         n = len(blocks) - 1
-        text = llm.complete("Ты точно переписываешь текст с фотографий учебных материалов.", [{"role": "user", "content": blocks}],
-                            min(32000, 3000 + 2500 * n))
+        # запрос к модели идёт минуты: в отдельном потоке, чтобы окно не замирало на это время
+        text = await run_in_threadpool(llm.complete, "Ты точно переписываешь текст с фотографий учебных материалов.",
+                                       [{"role": "user", "content": blocks}], min(32000, 3000 + 2500 * n))
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001

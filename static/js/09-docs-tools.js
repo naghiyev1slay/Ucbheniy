@@ -7,7 +7,7 @@ function vkrCard(d) {
   const V = d.vkr || {};
   const ta = (k, label, hint, ph, rows = 3) => `<label class="f"><span>${label}${hint ? ` <em>${hint}</em>` : ''}</span><textarea class="ta" rows="${rows}" data-bind="vkr.${k}" placeholder="${ph}">${esc(V[k] || '')}</textarea></label>`;
   return `<div class="card" id="vkr-card" style="${isVkr(d.work_type) ? '' : 'display:none'}">
-    <div class="card-h"><div><h2>🎓 Выпускная работа: исходные данные</h2><p>ВКР читает комиссия, поэтому здесь важна точность. Чем больше заполнишь, тем меньше заглушек и выдуманного: цифры и названия берутся только отсюда, из методички и источников.</p></div></div>
+    <div class="card-h"><div><h2>🎓 Выпускная работа: исходные данные</h2><p>Чем больше заполнишь, тем меньше выдуманного: цифры и названия берутся только отсюда.</p></div></div>
     <div class="grid g2" style="gap:12px">
       <label class="f"><span>Уровень</span><select class="in" data-bind="vkr.degree">${['', 'бакалавриат', 'специалитет', 'магистратура', 'колледж (дипломный проект)'].map(x => `<option value="${x}" ${(V.degree || '') === x ? 'selected' : ''}>${x || 'не указан'}</option>`).join('')}</select></label>
       <div class="grid" style="gap:8px;align-content:end"><label class="switch"><input type="checkbox" data-bind="vkr.economics" ${V.economics ? 'checked' : ''}><i></i>Нужна экономическая часть</label>
@@ -45,7 +45,7 @@ async function renderTemplates() {
   S.tpl = S.tpl || { kind: 'coursework', extra: '', search: false, text: '' };
   const T = S.tpl;
   main().innerHTML = `<div class="page">
-    <h1>Шаблоны</h1><p class="sub">Пример оформления с подсказками в каждом разделе: что писать и какого объёма. Подсказки в [скобках] подсвечены жёлтым, их удобно заменять своим текстом.</p>
+    <h1>Шаблоны</h1><p class="sub">Пример оформления с подсказками в [скобках], их удобно заменять своим текстом.</p>
     <div class="card"><label class="f"><span>Что нужно</span></label>
       <div class="chips" id="tpl-kinds">${kinds.map(k => `<button class="chip ${k.id === T.kind ? 'on' : ''}" data-k="${k.id}"><span class="em">${TPL_ICONS[k.id] || '📄'}</span>${esc(k.name)}</button>`).join('')}</div>
       <div class="grid" style="grid-template-columns:1fr auto;gap:14px;margin-top:16px;align-items:end">
@@ -98,8 +98,9 @@ async function renderSpend(s) {
   const u = await api.get('/api/usage'), B = s.budget, lim = +B.limit_usd || 0;
   const maxDay = Math.max(0.0001, ...u.days.map(d => d.cost));
   el.innerHTML = `<div class="card">
-    <div class="card-h"><div><h2>💳 Расход и лимит</h2><p>Считается по токенам каждого запроса и ценам ниже. Это расход API-ключа, он не связан с лимитами подписки Claude Pro.</p></div></div>
+    <div class="card-h"><div><h2>${ic('wallet')} Расход и лимит</h2><p>Считается по токенам каждого запроса и ценам ниже. Это расход API-ключа, он не связан с лимитами подписки Claude Pro.</p></div></div>
     <div class="grid g4">${[['Сегодня', u.today], ['За месяц', u.month], ['Всего', u.total], ['Лимит на месяц', lim]].map(([l, v], i) => `<div><div class="small muted">${l}</div><div style="font-size:24px;font-weight:800">${i === 3 && !lim ? 'нет' : money(v, s)}</div></div>`).join('')}</div>
+    ${u.approx_month ? `<div class="note warn" style="margin-top:10px">${u.approx_month} ${plural(u.approx_month, 'запрос', 'запроса', 'запросов')} в этом месяце ушли к модели с неизвестным тарифом: их стоимость посчитана по цене Claude Sonnet и может отличаться. Точную цену можно вписать в таблицу цен ниже.</div>` : ''}
     ${lim ? `<div class="bar" style="margin-top:12px;height:8px"><i style="width:${Math.min(100, u.month / lim * 100)}%;${u.month >= lim ? 'background:var(--err)' : ''}"></i></div>` : ''}
     ${u.days.length ? `<div style="display:flex;align-items:flex-end;gap:3px;height:70px;margin-top:16px" title="Расход по дням">${u.days.map(d => `<div title="${d.day}: ${money(d.cost, s)}" style="flex:1;background:var(--accent);opacity:.8;border-radius:3px 3px 0 0;height:${Math.max(3, d.cost / maxDay * 100)}%"></div>`).join('')}</div>
       <div class="row small muted" style="justify-content:space-between"><span>${u.days[0].day}</span><span>${u.days[u.days.length - 1].day}</span></div>` : ''}
@@ -117,7 +118,7 @@ async function renderSpend(s) {
         ${['sonnet', 'opus', 'fable', 'haiku'].map(k => `<label class="f"><span>Коэффициент ${k}</span><input class="in" data-rm="${k}" value="${esc(((s.reseller || {}).mult || {})[k] ?? 1)}"></label>`).join('')}
         <label class="f"><span>Множитель выхода <em>если выход дороже</em></span><input class="in" data-r="out_factor" value="${esc((s.reseller || {}).out_factor || 1)}"></label></div>
       <label class="switch" style="margin-top:12px"><input type="checkbox" data-r="economy" ${(s.reseller || {}).economy ? 'checked' : ''}><i></i>Экономия: сжимать длинные методички</label>
-      <p class="small muted" style="margin:6px 0 0">Без кэша методичка уходит целиком в каждом запросе. С экономией Claude один раз делает выжимку (задания, требования, вопросы), и дальше в запросы идёт она. Расход на лабах падает в несколько раз.</p>
+      <p class="small muted" style="margin:6px 0 0">С экономией Claude один раз делает выжимку методички и дальше отправляет её. Дешевле, почти без потери качества.</p>
       ${(s.reseller || {}).enabled ? `<div class="row" style="margin-top:10px"><b>Потрачено ${fmt(Math.round(u.units_used || 0))} из ${fmt(+(s.reseller.balance || 0))}</b></div>` : ''}</div>
     <details style="margin-top:16px"><summary class="small" style="cursor:pointer;font-weight:600">Цены моделей, $ за 1 млн токенов</summary>
       <table class="small" style="margin-top:10px;border-collapse:collapse;width:100%" id="prices"><tr><th style="text-align:left;padding:4px">Модель</th>${PRICE_FIELDS.map(f => `<th style="padding:4px">${f[1]}</th>`).join('')}</tr>
@@ -159,7 +160,7 @@ async function renderBackups(s) {
   const B = s.backup, r = await api.get('/api/backups');
   const size = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ';
   el.innerHTML = `<div class="card">
-    <div class="card-h"><div><h2>🛟 Резервные копии</h2><p>Все работы, лабы, презентации, настройки и промпты копируются в папку на этом компьютере. Копия делается, только если что-то изменилось.</p></div>
+    <div class="card-h"><div><h2>${ic('archive')} Резервные копии</h2><p>Все работы, лабы, презентации, настройки и промпты копируются в папку на этом компьютере. Копия делается, только если что-то изменилось.</p></div>
       <button class="btn primary" id="bk-now">${ic('download')}Сделать копию сейчас</button></div>
     <div class="grid g4" style="gap:12px" id="bk-cfg">
       <label class="switch" style="align-self:end;margin-bottom:10px"><input type="checkbox" data-bk="enabled" ${B.enabled ? 'checked' : ''}><i></i>Автокопии</label>
@@ -170,10 +171,25 @@ async function renderBackups(s) {
       <div class="row"><input class="in mono" data-bk="dir" value="${esc(B.dir || '')}" placeholder="${esc(s.backup_dir_default)}"><button class="btn" id="bk-open">${ic('folder')}Открыть</button></div></label>
     <h3 style="margin-top:16px">Копии ${B.last_ts ? `<span class="small muted" style="font-weight:400">последняя: ${when(B.last_ts)}</span>` : ''}</h3>
     <div class="grid" style="gap:6px;max-height:280px;overflow:auto">${r.items.length ? r.items.map(b => `<div class="row" style="padding:8px 12px;border:1px solid var(--line);border-radius:10px">
-      ${ic('archive' in IC ? 'archive' : 'zip', 16)}<span style="flex:1">${when(b.time)}</span><span class="badge">${esc(b.reason || 'авто')}</span><span class="small muted">${size(b.size)}</span>
+      ${ic('archive' in IC ? 'archive' : 'zip', 16)}<span style="flex:1">${when(b.time)}</span><span class="badge">${esc(b.reason || 'авто')}</span>${b.broken ? '<span class="badge warn" data-btip="Архив не открывается. Восстановить из него нельзя, текущие данные это не трогает.">повреждена</span>' : `<span class="small muted">работ и лаб: ${b.docs}</span>`}<span class="small muted">${size(b.size)}</span>
       <button class="btn sm" data-restore-one="${esc(b.name)}" title="Вернуть одну работу или лабу, остальное не трогать">${ic('file', 14)}Одну работу</button>
-      <button class="btn sm" data-restore="${esc(b.name)}">${ic('refresh', 14)}Всё</button></div>`).join('') : '<div class="small muted">Копий пока нет. Первая появится автоматически или по кнопке.</div>'}</div>
+      <button class="btn sm" data-restore="${esc(b.name)}" ${b.broken ? 'disabled' : ''}>${ic('refresh', 14)}Всё</button></div>`).join('') : '<div class="small muted">Копий пока нет. Первая появится автоматически или по кнопке.</div>'}</div>
+    <div class="row" style="gap:8px;margin-top:14px"><button class="btn sm" id="data-export" data-btip="Работы, лабы, презентации, история, библиотека и настройки без ключей одним zip-архивом">${ic('download', 14)}Экспорт всех данных</button></div>
+    <details class="disc" style="margin-top:14px"><summary>Удалить все мои данные</summary><div class="disc-b">
+      <p class="small">Удалит работы, лабы, презентации, историю, библиотеку материалов, колоды и свои навыки. Перед удалением приложение сделает проверенную резервную копию: без неё ничего не удалится, а из неё всё можно вернуть. Сама папка копий не трогается.</p>
+      <label class="pick"><input type="checkbox" id="wipe-set">удалить и настройки с ключами API</label>
+      <div class="row" style="gap:8px;margin-top:8px"><input class="in" id="wipe-word" placeholder="впиши УДАЛИТЬ" style="max-width:200px"><button class="btn stop" id="wipe-go">${ic('trash', 15)}Удалить всё</button></div></div></details>
   </div>`;
+  $('#data-export').onclick = async () => {
+    try { const r = await api.post('/api/data/export'); toast(`Архив готов: ${r.name}`, 'ok', 5000); api.post('/api/open', { path: r.path, folder: true }).catch(() => {}); renderBackups(s); }
+    catch (er) { toast(esc(er.message), 'err', 6000); }
+  };
+  $('#wipe-go').onclick = async () => {
+    if ($('#wipe-word').value.trim() !== 'УДАЛИТЬ') return toast('Впиши слово УДАЛИТЬ, чтобы подтвердить', 'warn');
+    if (isBusy()) return toast('Сначала дождись окончания генерации или очереди.', 'warn', 5000);
+    try { const r = await api.post('/api/data/wipe', { confirm: 'УДАЛИТЬ', settings: $('#wipe-set').checked }); toast(`Удалено файлов: ${r.removed}. Копия перед удалением: ${r.backup}`, 'ok', 8000); S.P = S.L = S.D = S.B = null; setTimeout(() => location.reload(), 2500); }
+    catch (er) { toast(esc(er.message), 'err', 8000); }
+  };
   const save = debounce(async () => {
     const b = {}; $$('[data-bk]', el).forEach(x => b[x.dataset.bk] = x.type === 'checkbox' ? x.checked : x.tagName === 'SELECT' ? +x.value : x.value.trim());
     await api.put('/api/settings', { backup: b }); Object.assign(s.backup, b);
@@ -191,8 +207,12 @@ async function renderBackups(s) {
     if (one) return restoreOneModal(one.dataset.restoreOne);
     const b = e.target.closest('[data-restore]'); if (!b) return;
     if (isBusy()) { toast('Сначала дождись окончания генерации или очереди: перезагрузка окна их остановит.', 'warn', 6000); return; }
-    if (!(await confirmBox('Восстановить всё из копии?', 'Все работы, лабы и настройки заменятся данными из копии. Чтобы вернуть только одну работу, нажми «Одну работу». Перед восстановлением приложение само сделает копию текущего состояния.', 'Восстановить всё', true))) return;
-    try { await api.post('/api/backups/restore', { name: b.dataset.restore }); toast('Восстановлено. Перезагружаю...', 'ok'); S.P = S.L = S.D = S.B = null; setTimeout(() => location.reload(), 900); }
+    let plan;
+    try { plan = await api.get('/api/backups/plan?name=' + encodeURIComponent(b.dataset.restore)); } catch (er) { return toast(esc(er.message), 'err'); }
+    if (!plan.ok) return toast('Копию нельзя восстановить: ' + esc(plan.error) + '. Текущие данные не тронуты.', 'err', 8000);
+    const list = plan.docs.slice(0, 12).map(d => `• ${d.kind === 'lab' ? 'Лаба' : 'Работа'}: ${d.name}`).join('\n') + (plan.docs.length > 12 ? `\n...и ещё ${plan.docs.length - 12}` : '');
+    if (!(await confirmBox('Восстановить всё из копии?', `Копия от ${when(plan.created)} проверена, архив цел. Вернутся ${plan.count} работ и лаб${plan.settings ? ', настройки' : ''}${plan.prompts ? ', промпты' : ''}:\n${list || '(работ в копии нет)'}\n\nТекущие версии этих файлов заменятся. Работы, которых нет в копии, останутся на месте. Перед восстановлением приложение само сделает копию текущего состояния. Ключи API в копию не входят: останутся текущие.`, 'Восстановить всё', true))) return;
+    try { const r = await api.post('/api/backups/restore', { name: b.dataset.restore }); toast(`Восстановлено файлов: ${r.files}. Копия до восстановления: ${esc(r.safety_copy)}. Перезагружаю...`, 'ok', 4000); S.P = S.L = S.D = S.B = null; setTimeout(() => location.reload(), 1500); }
     catch (er) { toast(esc(er.message), 'err'); }
   };
 }

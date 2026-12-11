@@ -96,17 +96,23 @@ class LLM:
         finally:
             client.close()
 
+    MAX_CONTINUE = 3  # сколько раз дописываем оборванный ответ
+
     def stream(self, system, prompt, max_tokens=8000, mark=True):
         """Если модель задачи недоступна (нет у шлюза, опечатка), один раз повторяем на основной модели.
-        Ответ упёрся в лимит: в конце идёт служебная метка, окно её покажет предупреждением.
+        Ответ упёрся в лимит: модель сама дописывает с места обрыва (до MAX_CONTINUE раз), куски склеиваются
+        без повторов. Только если и это не помогло, в конце идёт служебная метка «ОБРЕЗАНО».
         Нажали «Остановить» или шлюз не прислал статистику: расход всё равно записывается, по оценке."""
         started, sent = False, 0
         self._tracked = False
+        self.continued = 0
+        got = []
         try:
             try:
                 for piece in self._stream_once(system, prompt, max_tokens):
                     started = True
                     sent += len(piece)
+                    got.append(piece)
                     yield piece
             except Exception as e:  # noqa: BLE001
                 fb = getattr(self, "fallback_model", "")
@@ -116,6 +122,14 @@ class LLM:
                 self.model = fb
                 for piece in self._stream_once(system, prompt, max_tokens):
                     sent += len(piece)
+                    got.append(piece)
+                    yield piece
+            # автодописывание: пользователь видит, что текст просто продолжается
+            while self.truncated and getattr(self, "auto_continue", True) and self.continued < self.MAX_CONTINUE:
+                self.continued += 1
+                for piece in self.continue_from(system, prompt, "".join(got), max_tokens):
+                    sent += len(piece)
+                    got.append(piece)
                     yield piece
             if mark and self.truncated:
                 yield "\n\n[[ОБРЕЗАНО: ответ упёрся в лимит длины, конец может быть потерян. Проверь его или попроси дописать]]"
@@ -157,6 +171,27 @@ class LLM:
         content = first["content"] if isinstance(first["content"], list) else [{"type": "text", "text": first["content"]}]
         first["content"] = docs + list(content)
         return system, msgs
+
+    def continue_from(self, system, prompt, so_far, max_tokens=8000):
+        """Продолжение оборванного ответа: прошлый ответ уходит как реплика ассистента, просьба продолжить как
+        новая реплика пользователя. Начало продолжения, повторяющее хвост, отрезается (склейка без дублей)."""
+        msgs = list(prompt) if isinstance(prompt, list) else [{"role": "user", "content": prompt}]
+        tail = so_far.rstrip()
+        msgs += [{"role": "assistant", "content": tail or "..."},
+                 {"role": "user", "content": "Ответ оборвался на полуслове. Продолжи ровно с места обрыва: без повторов, "
+                                             "без вступлений и пояснений, в том же стиле и формате. Последние слова: «"
+                                             + tail[-160:] + "»"}]
+        buf, head_done = "", False
+        for piece in self._stream_once(system, msgs, max_tokens):
+            if head_done:
+                yield piece
+                continue
+            buf += piece
+            if len(buf) >= 320:  # набрали достаточно, чтобы найти и отрезать повтор хвоста
+                head_done = True
+                yield glue_overlap(so_far, buf)
+        if not head_done and buf:
+            yield glue_overlap(so_far, buf)
 
     def _stream_once(self, system, prompt, max_tokens=8000, extra=None):
         started = False
@@ -420,6 +455,22 @@ def cancel(req_id):
 def is_cancelled():
     rid = REQ.get()
     return bool(rid) and rid in CANCELLED
+
+
+def glue_overlap(so_far, cont):
+    """Продолжение без дублей: если модель начала с повтора конца уже написанного, повтор отрезается.
+    Пробел добавляется, только когда прошлый кусок кончился знаком препинания, а новый начинается с буквы."""
+    tail = so_far.rstrip()
+    c2 = cont.lstrip()
+    for k in range(min(len(tail), len(c2), 300), 3, -1):
+        if tail.endswith(c2[:k]):
+            cont = c2[k:]
+            break
+    if so_far[-1:].isspace():
+        return cont.lstrip(" ")
+    if so_far[-1:] in tuple(".!?:;,»)") and cont[:1].isalnum():
+        return " " + cont
+    return cont
 
 
 def _is_model_error(e):

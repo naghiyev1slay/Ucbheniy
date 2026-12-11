@@ -88,7 +88,16 @@ def stream_section(body: dict):
     def gen():
         llm = make_llm(doc=pdoc(p), task="text")
         if not style_after:
-            yield from llm.stream(prompts.build_system(eco_p(p)), prompt, max_tokens, mark=False)
+            sysp = prompts.build_system(eco_p(p))
+            got = []
+            for piece in llm.stream(sysp, prompt, max_tokens, mark=False):
+                got.append(piece)
+                yield piece
+            # раздел кончился на полуслове без признака лимита: один раз дописываем
+            if not llm.truncated and it["kind"] not in ("sources", "keywords", "defs") and not tu.ends_complete("".join(got)):
+                for piece in llm.continue_from(sysp, prompt, "".join(got), max_tokens):
+                    got.append(piece)
+                    yield piece
             if llm.truncated:
                 yield "\n\n[[ОБРЕЗАНО: текст упёрся в лимит длины, проверь конец раздела]]"
             return
@@ -194,3 +203,60 @@ def stream_translate(body: dict):
                 yield piece
             prev = "".join(out)
     return stream_response(gen)
+
+
+# ---------- паспорт проекта: решения для всей работы одним запросом ----------
+PASSPORT_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "stack": {"type": "string"}, "entities": {"type": "string"}, "routes": {"type": "string"},
+        "names": {"type": "string"}, "example": {"type": "string"}, "numbers": {"type": "string"}, "terms": {"type": "string"},
+        "need": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                 "properties": {"label": {"type": "string"}, "section": {"type": "string"}, "hint": {"type": "string"}},
+                 "required": ["label", "section", "hint"]}},
+    },
+    "required": ["stack", "entities", "routes", "names", "example", "numbers", "terms", "need"],
+}
+
+
+@app.post("/api/projects/{pid}/passport")
+def project_passport(pid: str, body: dict = None):
+    """Первый запрос конвейера: паспорт проекта (JSON). Дальше он подкладывается в каждый промпт раздела,
+    и разделы перестают спорить: один стек, одни имена функций, один сквозной пример. Поля need: данные,
+    которые есть только у студента (замеры, эксперимент); пока они пусты, раздел ждёт данных и не пишется."""
+    p = load_project(pid)
+    if not (p.get("plan") or "").strip():
+        raise HTTPException(400, "Сначала нужен план работы")
+    heads = [it["heading"] for it in tu.writable(tu.parse_plan(p["plan"]))]
+    code = prompts.files_block(p["files"])[:12000] if p.get("files") else ""
+    prompt = (f"Тип работы: {p['work_type']}\nТема: {p['topic']}\nДисциплина: {p.get('discipline') or '-'}\n\nПлан:\n{p['plan']}\n\n"
+              + (f"Методичка (начало):\n{p['manual'][:6000]}\n\n" if p.get("manual") else "")
+              + (f"Код проекта (фрагмент):\n{code}\n\n" if code else "")
+              + "Составь паспорт проекта: решения, которых будут держаться все разделы.\n"
+              "stack: язык, фреймворки, СУБД и версии (если работа не про программирование, оставь пусто).\n"
+              "entities: основные сущности и их поля. routes: маршруты, экраны или модули. names: имена функций, классов, шаблонов.\n"
+              "example: один сквозной пример из предметной области темы, на котором держатся и теория, и практика.\n"
+              "numbers: ожидаемые числа и показатели, только если они следуют из задания или кода; иначе пусто.\n"
+              "terms: единое написание терминов (например: HTMX, а не htmx).\n"
+              "need: только данные, которые может дать лишь студент: результаты его замеров, эксперимента, опроса, "
+              "реальные показатели организации. Не включай то, что берётся из литературы или кода. section пиши точно "
+              "как один из разделов плана: " + "; ".join(heads[:60]) + ". Если таких данных не нужно, верни пустой список.")
+    llm = make_llm(doc=pdoc(p), task="plan")
+    try:
+        r = llm.complete_json("Ты научный руководитель и технический архитектор. Отвечаешь строго JSON.", prompt, PASSPORT_SCHEMA, 4000) or {}
+    except (ValueError, KeyError) as e:
+        raise HTTPException(502, f"Паспорт не составился: модель ответила не по формату ({e}). Попробуй ещё раз")
+    old = {f.get("label"): f.get("value", "") for f in (p.get("passport") or {}).get("need") or []}
+    need = []
+    for f in r.get("need") or []:
+        sec = f.get("section", "")
+        if sec not in heads:  # раздел должен существовать, иначе статус «ждёт данных» повиснет на пустоте
+            sec = next((h for h in heads if sec and (sec.lower() in h.lower() or h.lower() in sec.lower())), "")
+        if sec:
+            need.append({"label": f["label"][:120], "section": sec, "hint": f.get("hint", "")[:300], "value": old.get(f["label"], "")})
+    p = load_project(pid)
+    p["passport"] = {k: (r.get(k) or "").strip() for k in ("stack", "entities", "routes", "names", "example", "numbers", "terms")}
+    p["passport"]["need"] = need
+    p["passport"]["at"] = int(time.time())
+    save_project(p)
+    return p["passport"]

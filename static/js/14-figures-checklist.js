@@ -5,7 +5,7 @@ const FIG_TYPES = [['', 'Автоматически'], ['flowchart', 'Блок-�
 const FIG_NAMES = { flowchart: 'блок-схема', er: 'схема БД', class: 'классы', arch: 'структура', chart: 'график' };
 function figuresCard(kind) {
   return `<div class="card" id="figs-${kind}" style="margin-top:18px">
-    <div class="card-h"><div><h2>${ic('image')} Схемы и графики</h2><p>Приложение рисует блок-схемы, схемы БД, диаграммы классов, структуру системы и графики и вставляет их в Word вместо заглушек «[Рисунок N...]». Скриншоты остаются за тобой.</p></div>
+    <div class="card-h"><div><h2>${ic('image')} Схемы и графики</h2><p>Схемы рисуются сами и встают в Word вместо заглушек. Скриншоты добавляешь ты.</p></div>
       <div class="row"><button class="btn" data-fig-add>${ic('plus')}Добавить схему</button><button class="btn primary" data-fig-all>${ic('sparkles')}Нарисовать все</button></div></div>
     <div id="figs-list-${kind}"><span class="small muted">Загружаю...</span></div></div>`;
 }
@@ -18,7 +18,7 @@ async function bindFigures(kind) {
   const draw = () => {
     list.innerHTML = items.length ? `<div class="grid g3" style="gap:12px">${items.map((it, i) => `<div class="card" style="box-shadow:none;padding:12px">
       ${it.figure ? `<img src="/api/figures/img/${esc(it.figure.file)}" style="width:100%;height:150px;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:8px;cursor:zoom-in" onclick="window.open(this.src)">`
-        : `<div style="height:150px;display:grid;place-items:center;border:1.5px dashed var(--line);border-radius:8px" class="small muted">${it.skip ? 'здесь нужен скриншот или фото' : it.busy ? '<span class="spin" style="border-color:#ccd;border-top-color:var(--accent)"></span>' : 'ещё не нарисовано'}</div>`}
+        : `<div style="height:150px;display:grid;place-items:center;border:1.5px dashed var(--line);border-radius:8px" class="small muted">${it.skip ? 'здесь нужен скриншот или фото' : it.busy ? '<span class="spin dark"></span>' : 'ещё не нарисовано'}</div>`}
       <div class="small" style="margin-top:8px"><b>${esc(it.line.replace(/^\[|\]$/g, ''))}</b><div class="muted">${esc(it.where)}${it.figure ? ' · ' + (FIG_NAMES[it.figure.type] || '') : ''}</div></div>
       <div class="row" style="margin-top:6px;gap:4px"><button class="btn sm" data-fig-make="${i}">${ic(it.figure ? 'refresh' : 'sparkles', 13)}${it.figure ? 'Перерисовать' : 'Нарисовать'}</button>
         ${it.figure ? `<button class="btn sm ghost danger" data-fig-del="${i}">${ic('trash', 13)}</button>` : ''}</div></div>`).join('')}</div>`
@@ -138,7 +138,7 @@ function bindChecklist() {
 async function renderStyle(s) {
   const el = $('#style-card'); if (!el) return;
   const sp = (await api.get('/api/settings')).style_profile;
-  el.innerHTML = `<div class="card"><div class="card-h"><div><h2>✍️ Мой стиль</h2><p>Загрузи от 1 до 5 своих старых работ. Приложение опишет твою манеру, и новые тексты будут написаны так же, как пишешь ты.</p></div>
+  el.innerHTML = `<div class="card"><div class="card-h"><div><h2>${ic('pen')} Мой стиль</h2><p>Загрузи от 1 до 5 своих старых работ. Приложение опишет твою манеру, и новые тексты будут написаны так же, как пишешь ты.</p></div>
       <label class="switch"><input type="checkbox" id="st-use" ${sp.use ? 'checked' : ''}><i></i>Писать моим стилем</label></div>
     <div class="row wrap" style="gap:8px">${sp.samples.map((x, i) => `<span class="badge">${ic('file', 13)}${esc(x.name)} · ${fmt(x.chars)} симв. <button class="btn sm ghost" data-st-rm="${i}" style="padding:0 4px">${ic('x', 11)}</button></span>`).join('')}
       <button class="btn sm" id="st-add">${ic('upload', 14)}Добавить работу</button><input type="file" id="st-file" accept=".docx,.txt,.pdf" multiple hidden></div>

@@ -5,6 +5,7 @@ import socket
 import sys
 import threading
 import time
+import os
 import traceback
 import webbrowser
 from pathlib import Path
@@ -15,8 +16,16 @@ DATA = APP_DIR / "data"
 DATA.mkdir(exist_ok=True)
 LOG = DATA / "log.txt"
 # pythonw.exe запускает без консоли: пишем вывод в лог, иначе uvicorn падает на пустом stderr
+try:  # 2.3.4: лог не растёт бесконечно: больше 5 МБ уходит в log.old.txt
+    if LOG.exists() and LOG.stat().st_size > 5 * 1024 * 1024:
+        os.replace(LOG, LOG.with_name("log.old.txt"))
+except OSError:
+    pass
+
+
 if sys.stdout is None or sys.stderr is None:
-    _log = open(LOG, "a", encoding="utf-8", buffering=1)
+    import logsafe
+    _log = logsafe.Redact(open(LOG, "a", encoding="utf-8", buffering=1))
     sys.stdout = sys.stdout or _log
     sys.stderr = sys.stderr or _log
 

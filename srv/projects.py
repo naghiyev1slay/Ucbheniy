@@ -19,7 +19,7 @@ def new_project():
         "slides_title": True, "slides_sources": True, "slides_custom": {"on": False, "accent": "", "bg": "", "title": "", "text": "", "dark_bg": "",
                                                 "font": "", "font_title": "", "layout": "", "logo": "", "logo_all": False}, "slides_photos": [],
         "article": {"authors": "", "journal": "", "journal_req": "", "udk": "", "title": ""},
-        "style_mode": "academic",
+        "style_mode": "academic", "passport": {}, "quality_run": {},
         "vkr": {"degree": "", "assignment": "", "base": "", "goal_tasks": "", "object_subject": "", "methods": "", "novelty": "",
                 "approbation": "", "economics": False, "safety": False},
         "figures": {}, "checklist": [],
@@ -43,7 +43,12 @@ def load_project(pid):
     except ValueError:
         raise HTTPException(500, "Файл работы повреждён. Восстанови его из резервной копии в «Настройках».")
     for k in ("title", "options", "extras", "export", "article", "vkr", "slides_custom"):
-        p[k].update(saved.pop(k, {}) or {})
+        v = saved.pop(k, {})
+        if isinstance(v, dict):  # файл старой версии мог хранить здесь null или список: берём значения по умолчанию
+            p[k].update(v)
+    for k in ("sections", "plan", "topic"):
+        if k in saved and not isinstance(saved[k], type(p[k])):
+            saved.pop(k)
     p.update(saved)
     return p
 
@@ -267,3 +272,15 @@ def duplicate_project(pid: str):
     p.update(status="", grade="", base=False, status_at=0)
     save_project(p)
     return p
+
+
+@app.get("/api/profile/missing")
+def profile_missing(kind: str = "project"):
+    """Обязательные поля профиля для типа работы, которые не заполнены. Проверяется до генерации."""
+    return {"missing": fileprops.missing(kind, load_settings()["profile"])}
+
+
+@app.get("/api/profile/fields")
+def profile_fields():
+    return {"fields": [{"key": k, "label": lab, "required": req, "where": where} for k, lab, req, where in fileprops.PROFILE_FIELDS],
+            "profile": load_settings()["profile"]}

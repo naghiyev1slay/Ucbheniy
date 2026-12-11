@@ -28,13 +28,26 @@ DEFAULTS = {
         "hint": "Добавляются ко всем запросам: и к написанию, и к переписыванию.",
         "text": """Правила стиля:
 1) Пиши живым академическим языком, как вдумчивый студент, а не как справочник или рекламный буклет.
-2) Не используй длинные (—) и средние (–) тире. Вместо них ставь запятую, двоеточие, точку или перестраивай предложение. Дефис допустим только внутри слов (как-то, все-таки, веб-приложение).
+2) Тире ставь по правилам русской пунктуации, в том числе между подлежащим и сказуемым («Алгоритм – это...»). Не ставь тире там, где по правилам нужна запятая или двоеточие. Разговорный стиль чата в учебный текст не переноси.
 3) Избегай канцелярита и штампов: «важно отметить», «стоит отметить», «следует подчеркнуть», «в заключение», «подводя итог», «неотъемлемый», «ключевой», «погрузиться», «многогранный», «ландшафт» в переносном смысле, «играет важную роль», «в современном мире», «на сегодняшний день», «широкий спектр», «открывает новые возможности». Не злоупотребляй словами «данный», «является», «осуществлять», «представляет собой».
 4) Пиши прямыми предложениями. Если мысль выражается без вводной конструкции, убирай её.
 5) Чередуй длину предложений. Не начинай соседние абзацы одинаково. Избегай шаблонных тройных перечислений.
 6) Без воды: каждое предложение несёт мысль, факт, пример или вывод.
 7) Не используй Markdown: никаких #, **, таблиц из символов. Перечисления оформляй отдельными абзацами с «1)», «2)» или строками, начинающимися с «- ».
 8) Программный код, если он нужен, оформляй блоками ```язык ... ```.""",
+    },
+    "quality_rules": {
+        "title": "Общие правила качества",
+        "hint": "Один блок для всех типов работ: подклеивается к каждому запросу генерации. Правишь здесь, действует везде.",
+        "text": """Общие правила качества:
+1) Не выдумывай авторов, цифры, замеры, проценты, результаты экспериментов и вывод программы. Если данных нет в материалах, паспорте проекта или от студента, поставь на этом месте «[нужны твои данные: что именно]».
+2) Не противоречь паспорту проекта: стек и версии, сущности, имена функций, маршруты и ожидаемые числа бери оттуда.
+3) Пиши в жанре своего типа работы: в статье нет курсовых фраз вроде «работа включает введение и три раздела», в курсовой нет обращений к читателю журнала.
+4) Один термин пишется одинаково во всём тексте: выбери одно написание (например, HTMX или htmx) и держись его.
+5) Примеры в теоретической части бери из той же предметной области, что и практическая часть.
+6) Цитаты из документации и стандартов оформляй в кавычках со ссылкой [n], а не пересказывай справочник.
+7) Никаких служебных пометок в тексте: «подпись:», «заголовок:», «[легко]», «[сложно]», «Это содержание раздела» и заглушек в квадратных скобках.
+8) Ссылайся только на рисунки, таблицы и приложения, которые реально есть в работе.""",
     },
     "plan": {
         "title": "План работы",
@@ -94,6 +107,8 @@ DEFAULTS = {
         "hint": "Абзацы в ⟦ПЕРЕПИСАТЬ⟧ ... ⟦/ПЕРЕПИСАТЬ⟧ переписываются, остальное без изменений.",
         "text": """Ниже раздел «{heading}». Отчёт о проверке на заимствования отметил абзацы, они обёрнуты в ⟦ПЕРЕПИСАТЬ⟧ ... ⟦/ПЕРЕПИСАТЬ⟧.
 Перепиши только эти абзацы своими словами: другой порядок мыслей, другое построение предложений, свои примеры и выводы, термины и факты сохрани. Не пересказывай близко к тексту и не меняй слова на синонимы по одному: это не помогает.
+Атрибуцию не убирай: если абзац передаёт чужую мысль, ссылка [n] на источник остаётся; если ссылки нет, а мысль явно чужая, поставь в конце [нужна ссылка на источник]. Дословное определение оформи цитатой в кавычках со ссылкой.
+Никаких уловок против проверки: без подмены букв, невидимых символов, искусственных ошибок и раздувания текста.
 Все остальные абзацы верни слово в слово. Ссылки [n], числа, формулы, заглушки [Рисунок N...] и таблицы сохрани.
 Верни раздел целиком, без меток ⟦⟧ и без пояснений.
 
@@ -992,7 +1007,7 @@ def load_overrides():
 
 def _h(text):
     import hashlib
-    return hashlib.md5(text.strip().encode("utf-8")).hexdigest()[:10]
+    return hashlib.md5(text.strip().encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
 
 
 def get(key):
@@ -1063,7 +1078,7 @@ def sources_n(p):
         return "40-60"
     if kind == "article":
         return "10-20"
-    return "15-25" if pages >= 25 else "12-20"
+    return "15-25"  # курсовая по ГОСТ Р 7.0.100-2018: от 15 до 25 источников при любом объёме
 
 
 def work_type_rules(p, part):
@@ -1202,7 +1217,7 @@ def style_block(kind="any"):
                 "при переписывании и исправлении сохраняй дословно, на тех же местах.")
     import textutils as tu
     f = {**tu.DEFAULT_FILTER, **(PROFILE.get("filter") or {})}
-    parts = [get("style_rules"), STYLE_MODES.get(PROFILE.get("_ctx_style_mode") or "academic", STYLE_MODES["academic"])]
+    parts = [get("style_rules"), get("quality_rules"), STYLE_MODES.get(PROFILE.get("_ctx_style_mode") or "academic", STYLE_MODES["academic"])]
     banned = tu.banned_list(f)
     if banned:
         parts.append("Запрещённые слова и обороты, не используй их ни в какой форме: " + "; ".join(f"«{b}»" for b in banned) + ".")
@@ -1240,8 +1255,16 @@ def student_info():
     return "\n".join(bits)
 
 
+SKILL_HOOK = None    # сервер подставляет askills: (kind, stage, ctx, doc) -> блок экспертных правил или ""
+SAMPLE_HOOK = None   # сервер подставляет функцию: слот образца -> подсказка о форме (srv/samples.py)
+RULES_HOOK = None    # сервер подставляет функцию: текст требований кафедры из образца-методички
+
+
 def requirements_block():
     req = (PROFILE.get("requirements") or "").strip()
+    extra = RULES_HOOK() if RULES_HOOK else ""
+    if extra.strip():
+        req = (req + "\n\n" if req else "") + extra.strip()
     if not req:
         return ""
     return f"Требования вуза к оформлению и структуре работ (учитывай их):\n<требования>\n{req[:20000]}\n</требования>"
@@ -1281,10 +1304,20 @@ def build_system(p, include_plan=True):
     comp = composition(p.get("options") or {})
     if comp:
         parts.append("Требования к составу работы:\n" + comp)
+    if SAMPLE_HOOK:
+        hint = SAMPLE_HOOK("article" if p.get("work_type") == ARTICLE else "course")
+        if hint:
+            parts.append(hint)
+    pb = passport_block(p)
+    if pb:
+        parts.append(pb)
     if p.get("work_type") == ARTICLE:
         a = p.get("article") or {}
         art = ["Это научная статья для издания, индексируемого в РИНЦ. Научный стиль: точные формулировки, "
-               "ссылки на источники в квадратных скобках [1], никакой разговорности."]
+               "ссылки на источники в квадратных скобках [1], никакой разговорности.",
+               "Каждый источник списка процитирован в тексте хотя бы раз. Если тема быстро меняется (технологии, библиотеки, "
+               "фреймворки), литература не старше пяти лет, версии библиотек актуальные или выбор версии объяснён в методике.",
+               "Раздел с результатами пиши только по данным студента из паспорта проекта; если их нет, оставь «[нужны твои данные: ...]»."]
         if a.get("journal"):
             art.append(f"Издание: {a['journal']}")
         if a.get("authors"):
@@ -1327,11 +1360,42 @@ def build_system(p, include_plan=True):
         if len(code) > 40000:
             code = code[:40000] + "\n... (код обрезан)"
         parts.append("Исходный код программы проекта. В практической части описывай именно его: реальные имена файлов, "
-                     "классов и функций, фрагменты бери отсюда. Полный листинг вставится в приложение автоматически.\n" + code)
+                     "классов и функций, фрагменты бери отсюда. В основном тексте фрагмент кода не длиннее 15 строк, перед ним "
+                     "подпись «Листинг N – Назначение фрагмента», полный код только в приложении А (вставится автоматически).\n" + code)
     return "\n\n".join(parts)
 
 
 ARTICLE = "Научная статья"
+
+
+def passport_block(p):
+    """Паспорт проекта: решения, которые держатся во всех разделах (стек, сущности, имена, сквозной пример, числа)."""
+    ps = p.get("passport") or {}
+    rows = []
+    for key, label in (("stack", "Стек и версии"), ("entities", "Сущности и поля"), ("routes", "Маршруты и экраны"),
+                       ("names", "Имена функций, классов и шаблонов"), ("example", "Сквозной пример предметной области"),
+                       ("numbers", "Ожидаемые числа и показатели"), ("terms", "Написание терминов")):
+        v = ps.get(key)
+        if isinstance(v, list):
+            v = "; ".join(str(x) for x in v if str(x).strip())
+        if (v or "").strip():
+            rows.append(f"{label}: {v.strip()}")
+    data = [f"{f.get('label')}: {f.get('value')}" for f in ps.get("need") or [] if str(f.get("value") or "").strip()]
+    if data:
+        rows.append("Данные от студента (используй только их, не придумывай другие):\n" + "\n".join(data))
+    if not rows:
+        return ""
+    return "Паспорт проекта. Это решения для всей работы: не противоречь им ни в одном разделе.\n" + "\n".join(rows)
+
+
+def skills_block(obj, stage, what="project", heading="", **ctx):
+    """2.3.2: экспертные правила Academic Skills для этапа. Пусто, если хук не подключён или навыки выключены."""
+    if not SKILL_HOOK:
+        return ""
+    try:
+        return SKILL_HOOK(obj, stage, what, dict(ctx, heading=heading)) or ""
+    except Exception:  # noqa: BLE001  навыки не должны ломать генерацию
+        return ""
 
 
 def plan_prompt(p, wishes=""):
@@ -1341,6 +1405,9 @@ def plan_prompt(p, wishes=""):
         s += f"\n\nОсобенности типа «{p.get('work_type')}» (главнее общего формата выше, но методичка главнее всего):\n{rules}"
     if wishes:
         s += f"\n\nПожелания к плану: {wishes}"
+    sb = skills_block(p, "plan")
+    if sb:
+        s += "\n\n" + sb
     return s
 
 
@@ -1379,6 +1446,10 @@ def section_prompt(p, item, words, chapter_title="", prev_tail="", digest="", se
         s += f"\n\n{digest}"
     if section_wishes and "{section_wishes}" not in get(key):
         s += f"\n\nПожелания к этому разделу (обязательно учти): {section_wishes}"
+    stage = "sources" if item["kind"] == "sources" else None if item["kind"] in ("keywords", "abstract_en", "defs") else "write"
+    sb = skills_block(p, stage, heading=item["heading"]) if stage else ""
+    if sb:
+        s += "\n\n" + sb
     return s + "\n\nВыведи только текст раздела без заголовка и без комментариев."
 
 
@@ -1417,7 +1488,11 @@ def composition(opts):
 
 
 def extra_prompt(kind, p, digest):
-    return fill(get(kind), **project_vars(p), digest=digest)
+    s = fill(get(kind), **project_vars(p), digest=digest)
+    if kind in ("defense_speech", "defense_questions"):
+        sb = skills_block(p, "defense", "defense")
+        s += ("\n\n" + sb) if sb else ""
+    return s
 
 
 # ---------- лабораторные ----------
@@ -1598,8 +1673,34 @@ def files_block(files):
     return "\n\n".join(f"=== FILE: {f['name']} ===\n```{f.get('lang') or ''}\n{f['content']}\n```" for f in files)
 
 
+CODE_LEVEL = {
+    1: ("Уровень кода: первый курс. Простые конструкции, понятные новичку: без sealed, internal, record, init-only свойств, "
+        "nullable-аннотаций, LangVersion и Nullable в проекте, без LINQ-цепочек длиннее одной операции и без лишних абстракций."),
+    3: "Уровень кода: третий курс. Можно классы, интерфейсы, коллекции, LINQ и обработку исключений, но без избыточной архитектуры.",
+}
+
+
+def lab_extra_rules(lab):
+    """Уровень кода по курсу из профиля, фиксированный seed по номеру варианта, культура ru-RU в C#."""
+    out = []
+    lvl = int(PROFILE.get("_code_level") or 0)
+    if lvl in CODE_LEVEL:
+        out.append(CODE_LEVEL[lvl])
+    seed = str(lab.get("variant") or lab.get("number") or "").strip()
+    if seed and (PROFILE.get("quality") or {}).get("seed", True):
+        out.append(f"Если программа использует случайные данные, задай фиксированное начальное значение генератора, равное номеру "
+                   f"варианта ({re.sub(r'[^0-9]', '', seed) or '1'}): вывод на защите должен совпасть со скриншотом.")
+    lang = (lab.get("language") or "").lower()
+    if "c#" in lang or "csharp" in lang or any(str(f.get("name", "")).endswith(".cs") for f in lab.get("files") or []):
+        out.append("В C# в начале Main установи CultureInfo(\"ru-RU\") для потока, чтобы дроби печатались с запятой. "
+                   "Ширину колонок вывода бери с запасом, чтобы таблица не разъезжалась.")
+    return "\n".join(out)
+
+
 def lab_code_prompt(lab):
-    return fill(get("lab_code"), **lab_vars(lab), options=lab_code_options(lab.get("options") or {})) + "\n\n" + code_rules()
+    extra = "\n\n".join(x for x in (lab_extra_rules(lab), skills_block(lab, "write", "lab", has_code=True)) if x)
+    return (fill(get("lab_code"), **lab_vars(lab), options=lab_code_options(lab.get("options") or {})) + "\n\n" + code_rules()
+            + ("\n\n" + extra if extra else ""))
 
 
 def lab_revise_prompt(lab, request):
@@ -1621,8 +1722,9 @@ def lab_report_prompt(lab):
     if smp.get("use_structure") and smp.get("structure"):  # LAB-01: структура как в принятой преподавателем работе
         opts.append("Разделы отчёта назови и расположи так же, как в принятой преподавателем работе (только структура, содержание "
                     "пиши своё по этому заданию): " + "; ".join(f"«{h}»" for h in smp["structure"][:15]) + ".")
+    sb = skills_block(lab, "write", "lab", has_code=bool(lab.get("files")))
     return fill(get("lab_report"), **lab_vars(lab), options="\n".join(opts),
-                code=files_block(lab.get("files") or []) or "(код не приложен)")
+                code=files_block(lab.get("files") or []) or "(код не приложен)") + ("\n\n" + sb if sb else "")
 
 
 def search_prompt(kind, obj=None):

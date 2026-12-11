@@ -153,6 +153,7 @@ function labTask() {
   });
   bindOcr(root, async text => { L.task = (L.task.trim() ? L.task.trim() + '\n\n' : '') + text; $('textarea[data-bind="task"]', root).value = L.task; await labSaveNow(); est(); });
   $('#solve').onclick = async () => {
+    if (!S.busy && !(await profileGate('lab'))) return;
     await labSaveNow();
     if (!L.files.length) {
       if (!(L.task.trim() || L.materials.length || L.title.trim())) { toast('Добавь текст задания или методичку', 'warn'); return; }
@@ -377,6 +378,7 @@ async function genCode(request) {
     }
     L.files = files; L.notes = notes || old.notes; L.code_raw = raw; S.curFile = Math.min(S.curFile || 0, files.length - 1);
     await C.saveNow();
+    S.autoRunAfter = !request && S.ctx !== 'project';  // сначала код, потом текст: запуск и реальный вывод до отчёта
     toast(request ? 'Код доработан' : (S.ctx === 'project' ? 'Программа готова. Теперь можно писать текст работы.' : 'Код готов. Проверь его и переходи к отчёту.'), 'ok', 4000);
     notifyDone(request ? 'Код доработан' : 'Код готов', S.ctx === 'project' ? 'Программа для работы написана' : 'Код лабораторной написан');
   } catch (e) {
@@ -387,6 +389,8 @@ async function genCode(request) {
     S.busy = null; S.abort = null;
     if ($('#feditor')) { renderFiles(); renderFileEditor(); renderGenBox(); }
     C.steps(); refreshFoot();
+    if (S.autoRunAfter && $('#run-fix')) { S.autoRunAfter = false; setTimeout(() => runLab(true), 400); }  // при ошибке сборки до трёх исправлений
+    S.autoRunAfter = false;
   }
 }
 
@@ -499,7 +503,7 @@ function drawLabSample(L) {
   const box = $('#lab-sample'); if (!box) return;
   const S2 = L.sample, F = (S2 || {}).format || {};
   const num = (k, label, step = 0.5) => `<label class="f"><span>${label}</span><input class="in" type="number" step="${step}" data-smf="${k}" value="${esc(F[k] ?? '')}"></label>`;
-  box.innerHTML = `<div class="card-h"><div><h2>📎 Образец принятой работы</h2><p>Загрузи отчёт, который преподаватель уже принял (.docx). Приложение возьмёт из него оформление, порядок разделов и титульный лист, а содержание напишет своё.</p></div>
+  box.innerHTML = `<div class="card-h"><div><h2>📎 Образец принятой работы</h2><p>Принятый отчёт (.docx): возьму оформление, разделы и титульник, текст напишу свой.</p></div>
       ${S2 ? `<button class="btn sm ghost danger" data-smp="del">${ic('trash', 14)}Убрать</button>` : ''}</div>
     ${S2 ? `<div class="small muted" style="margin-bottom:10px">Файл: <b>${esc(S2.name)}</b>${(S2.notes || []).map(n => ' · ' + esc(n)).join('')}</div>
       <label class="switch"><input type="checkbox" data-smu="use_format" ${S2.use_format ? 'checked' : ''}><i></i>Оформление как в образце</label>

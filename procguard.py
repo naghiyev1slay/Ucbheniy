@@ -19,6 +19,7 @@ NEW_GROUP = 0x00000200 if IS_WIN else 0
 MEM_LIMIT = 1536 * 1024 * 1024   # 1,5 ГБ на программу лабы
 MAX_PROCS = 24                   # потоки не считаются, только процессы
 FILE_LIMIT = 512 * 1024 * 1024   # самый большой файл, который программа может записать
+OUT_LIMIT = 4 * 1024 * 1024      # сколько вывода программы держим в памяти (бесконечный print не съест память приложения)
 
 
 # ---------- Windows: Job Object ----------
@@ -139,11 +140,17 @@ def run(cmd, cwd=None, input=None, timeout=20, env=None, text=False, mem=MEM_LIM
     # не должен заставлять ждать до тайм-аута
     import threading
     bufs = {"out": [], "err": []}
+    sizes = {"out": 0, "err": 0}
 
     def pump(stream, key):
+        """Читаем всё, чтобы программа не встала на полном канале, но храним не больше OUT_LIMIT."""
         try:
             for chunk in iter(lambda: stream.read(65536), "" if text else b""):
-                bufs[key].append(chunk)
+                if sizes[key] < OUT_LIMIT:
+                    bufs[key].append(chunk)
+                    sizes[key] += len(chunk)
+                    if sizes[key] >= OUT_LIMIT:
+                        bufs[key].append("\n[вывод обрезан: больше 4 МБ]\n" if text else "\n[вывод обрезан: больше 4 МБ]\n".encode())
         except (OSError, ValueError):
             pass
     th = [threading.Thread(target=pump, args=(proc.stdout, "out"), daemon=True),

@@ -40,6 +40,9 @@ jobs:
         run: |
           uv export --frozen --no-hashes --no-dev --no-emit-project --no-header -o /tmp/req.txt
           diff <(grep -v '^#' requirements.txt) /tmp/req.txt
+      - name: Лицензии зависимостей и встроенных файлов
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: python tools/licenses.py --check
       - name: pyflakes
         run: uv run --frozen --no-sync python tools/check.py
       - name: Импорт сервера

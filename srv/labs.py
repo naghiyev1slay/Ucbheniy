@@ -32,11 +32,16 @@ def load_lab(lid):
         saved = storage.read_json(f)
     except ValueError:
         raise HTTPException(500, "Файл лабораторной повреждён. Восстанови его из резервной копии в «Настройках».")
-    so = saved.get("options") or {}
+    so = saved.get("options") if isinstance(saved.get("options"), dict) else {}
     if "comment_level" not in so:  # лаба из версии до 2.1: был только флажок
         so["comment_level"] = 1 if so.get("comments", True) else 0
+    saved["options"] = so
     for k in ("options", "title_page", "export"):
-        lab[k].update(saved.pop(k, {}) or {})
+        v = saved.pop(k, {})
+        if isinstance(v, dict):
+            lab[k].update(v)
+    if not isinstance(saved.get("files", []), list):
+        saved.pop("files")
     lab.update(saved)
     return lab
 
@@ -147,12 +152,12 @@ async def material_pdf(file: UploadFile):
     await file.seek(0)
     data = await file.read()
     import hashlib
-    h = hashlib.md5(data).hexdigest()[:16]
+    h = hashlib.md5(data, usedforsecurity=False).hexdigest()[:16]
     MAT_PDF_DIR.mkdir(parents=True, exist_ok=True)
     (MAT_PDF_DIR / f"{h}.pdf").write_bytes(data)
     try:
         from pypdf import PdfReader
-        pages = len(PdfReader(io.BytesIO(data)).pages)
+        pages = len((await run_in_threadpool(PdfReader, io.BytesIO(data))).pages)
     except Exception:  # noqa: BLE001
         pages = 0
     return {"pdf": h, "pages": pages, "fits": 0 < pages <= PDF_MAX_PAGES, "pdf_on": False}
@@ -213,7 +218,7 @@ def stream_lab_code(body: dict):
 
 @app.post("/api/stream/lab_report")
 def stream_lab_report(body: dict):
-    lab = load_lab(body["lab_id"])
+    lab = lab_with_sample(load_lab(body["lab_id"]))
     prompt = prompts.lab_report_prompt(lab)
     run = lab.get("last_run") or {}
     if run.get("ok") and run.get("stdout"):
@@ -236,10 +241,13 @@ def lab_doc_entries(lab, explain=True):
     out = []
     if lab["options"].get("report", True) and lab["report"].strip():
         e = lab["export"]
-        data = build_lab_docx(lab, load_settings()["format"], title=e.get("title", True),
+        lab2 = dict(lab_with_sample(lab), title_page=title_merged(lab.get("title_page")))  # пустые поля из профиля
+        data = build_lab_docx(lab2, load_settings()["format"], title=e.get("title", True),
                               listing=lab["options"].get("listing", True), fix=e.get("fix", True), shots_dir=SHOTS_DIR, fig_dir=DATA_DIR / "figures",
                               title_tpl=lab_title_tpl(lab))
         out.append((f"Отчёт {lab_folder_name(lab)}.docx", data))
+    if (lab.get("task") or "").strip():  # задание хранится вместе с работой: проверка идёт по методичке
+        out.append((f"Задание {lab_folder_name(lab)}.txt", lab["task"].strip().encode("utf-8")))
     if explain and lab["options"].get("explain") and lab["explain"].strip():
         out.append((f"Объяснение {lab_folder_name(lab)}.md", lab["explain"].encode("utf-8")))
         orig = (lab.get("explain_orig") or {}).get("text") or ""
@@ -390,7 +398,21 @@ LAB_TITLES.mkdir(parents=True, exist_ok=True)
 
 def lab_title_tpl(lab):
     f = LAB_TITLES / f"{lab['id']}.docx"
-    return f.read_bytes() if (lab.get("sample") or {}).get("has_title") and f.exists() else None
+    if (lab.get("sample") or {}).get("has_title") and f.exists():
+        return f.read_bytes()
+    return sample_title_tpl("lab") if not lab.get("sample") else None  # образец отчёта из «Моих данных»
+
+
+def lab_with_sample(lab):
+    """Своего образца у лабы нет: берём образец отчёта по лабораторной из «Моих данных»."""
+    if lab.get("sample"):
+        return lab
+    m = sample_meta("lab")
+    if not m:
+        return lab
+    return dict(lab, sample={"name": m.get("name"), "format": m.get("format") or {}, "structure": m.get("structure") or [],
+                             "has_title": m.get("has_title"), "use_format": True, "use_title": bool(m.get("has_title")),
+                             "use_structure": bool(m.get("structure")), "global": True})
 
 
 @app.post("/api/labs/{lid}/sample")
@@ -445,3 +467,29 @@ def lab_sample_share(lid: str):
         save_lab(other)
         n += 1
     return {"labs": n}
+
+
+@app.get("/api/labs/{lid}/kit")
+def lab_kit(lid: str):
+    """Проверка комплекта перед упаковкой: код, отчёт, инструкция, скриншот запуска, задание."""
+    import labkit
+    lab = load_lab(lid)
+    code = code_entries(lab["files"], lab["notes"], title=lab_name(lab), language=lab.get("language", "")) if lab["files"] else []
+    shots = [s for s in lab.get("shots") or [] if (SHOTS_DIR / s["file"]).exists()]
+    has_report = bool(lab["options"].get("report", True) and (lab.get("report") or "").strip())
+    items = labkit.kit_check(bool(lab["files"]), has_report, any(n.endswith("Как запустить.txt") for n, _ in code),
+                             shots, bool((lab.get("task") or "").strip() or lab.get("materials")),
+                             need_shot=bool(lab["files"]))
+    return {"items": items, "ok": all(i["ok"] for i in items)}
+
+
+def code_level_for(lab=None):
+    """Курс для уровня кода: ручной выбор в «Качество → Дополнительно» или курс из профиля."""
+    q = load_settings().get("quality") or {}
+    m = str(q.get("code_level") or "auto")
+    if m in ("1", "3"):
+        return int(m)
+    if m == "as_is":
+        return 0
+    c = fileprops.course_level()
+    return 1 if c == 1 else (3 if c >= 2 else 0)

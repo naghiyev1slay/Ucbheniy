@@ -58,7 +58,7 @@ async def slide_photo(file: UploadFile = File(...)):
     except Exception:  # noqa: BLE001
         raise HTTPException(400, "Это не картинка или формат не поддерживается")
     import hashlib
-    h = hashlib.sha1(data).hexdigest()[:16]
+    h = hashlib.sha1(data, usedforsecurity=False).hexdigest()[:16]
     if max(im.size) > 2400:
         im.thumbnail((2400, 2400))
     jpg = im.mode in ("RGB", "L") and (file.filename or "").lower().endswith((".jpg", ".jpeg", ".heic", ".heif", ".webp"))
@@ -118,9 +118,16 @@ def load_deck(did):
     if not f.exists():
         raise HTTPException(404, "Презентация не найдена")
     d = new_deck()
-    saved = json.loads(f.read_text(encoding="utf-8"))
-    d["title_page"].update(saved.pop("title_page", {}) or {})
-    d["slides_custom"].update(saved.pop("slides_custom", {}) or {})
+    try:
+        saved = storage.read_json(f)  # с откатом на .bak, как у работ и лаб
+    except ValueError:
+        raise HTTPException(500, "Файл презентации повреждён. Восстанови его из резервной копии в «Настройках».")
+    for k in ("title_page", "slides_custom"):
+        v = saved.pop(k, {})
+        if isinstance(v, dict):
+            d[k].update(v)
+    if not isinstance(saved.get("slides", []), list):
+        saved.pop("slides")
     d.update(saved)
     return d
 
@@ -226,6 +233,9 @@ def stream_slides(body: dict):
         if caps:
             extra += ("\nГотовые рисунки этой работы (для слайдов image пиши в «Картинка:» точное название одного из них, "
                       "тогда он встанет на слайд сам):\n" + "\n".join(f"- {c}" for c in caps[:15]))
+    extra += ("\nОбязательные слайды: титульный; второй «Вопрос доклада» (что исследуем и зачем, одна-две строки); предпоследний "
+              "«Выводы» с двумя-тремя тезисами из заметок; источники, если они нужны; финальный. Заголовок слайда не длиннее шести слов. "
+              "У каждого содержательного слайда отдельная строка «Вывод: ...» одной фразой: главное, что слушатель должен запомнить.")
     extra += ("\nДля слайдов image без готовой картинки опиши в «Картинка:» схему, которую можно собрать из блоков и стрелок "
               "(например: «схема: пользователь → форма ввода → база данных»). Фото людей и мест не проси, их нет.")
     if body.get("project_id"):
@@ -235,6 +245,9 @@ def stream_slides(body: dict):
     else:
         extra += ("\nЕсли в материале есть список литературы, перед последним слайдом поставь bullets «Источники» с 3-6 главными "
                   "записями из этого списка слово в слово. Если списка нет, такой слайд не делай и источники не выдумывай.")
+    sb = prompts.skills_block({"id": deck_doc[1] if isinstance(deck_doc, (tuple, list)) and len(deck_doc) > 1 else ""}, "write", "deck")
+    if sb:
+        extra += "\n\n" + sb
     prompt = prompts.slides_prompt(topic, count, purpose, source, extra)
 
     def gen():
@@ -313,7 +326,17 @@ def save_pptx(name, data):
     except OSError:
         f = EXPORTS_DIR / f"{tu.slugify(name)[:80]} {time.strftime('%H%M%S')}.pptx"
         f.write_bytes(data)
-    return {"path": str(f), "filename": f.name}
+    import pptx_export as _px
+    warn = [f"{x['where']}: {x['title']}" for x in _px.LAST_LAYOUT]  # автопроверка готового файла
+    return {"path": str(f), "filename": f.name, "layout": _px.LAST_LAYOUT[:], "warnings": warn}
+
+
+def _store_layout(o, saver, res):
+    o = dict(o)
+    o.setdefault("quality_run", {})
+    o["quality_run"] = dict(o["quality_run"] or {}, layout=res.get("layout") or [])
+    saver(o)
+    return res
 
 
 @app.post("/api/projects/{pid}/pptx")
@@ -321,8 +344,9 @@ def project_pptx(pid: str):
     p = load_project(pid)
     if not p["slides"]:
         raise HTTPException(400, "Сначала создай слайды")
-    return save_pptx(f"Презентация {p['name'] or p['topic']}",
-                     build_pptx(p["slides"], p["slides_theme"], slides_extra_meta(p, project_meta(p)), p.get("slides_custom")))
+    res = save_pptx(f"Презентация {p['name'] or p['topic']}",
+                    build_pptx(p["slides"], p["slides_theme"], slides_extra_meta(p, project_meta(p)), p.get("slides_custom")))
+    return _store_layout(load_project(pid), save_project, res)
 
 
 @app.post("/api/decks/{did}/pptx")
@@ -331,7 +355,8 @@ def deck_pptx(did: str):
     if not d["slides"]:
         raise HTTPException(400, "Сначала создай слайды")
     meta = slides_extra_meta(d, slide_meta(d["title_page"], d["topic"]))
-    return save_pptx(f"Презентация {d['name'] or d['topic']}", build_pptx(d["slides"], d["slides_theme"], meta, d.get("slides_custom")))
+    res = save_pptx(f"Презентация {d['name'] or d['topic']}", build_pptx(d["slides"], d["slides_theme"], meta, d.get("slides_custom")))
+    return _store_layout(load_deck(did), save_deck, res)
 
 
 # ---------- PPT-03, AI-02: схемы для слайдов с картинкой по описанию ----------

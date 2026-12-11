@@ -86,8 +86,44 @@ def src_check_summary(p):
     got = [cache.get(srcverify.key(f"{n}. {t}")) for n, t in sorted(lines.items())]
     return {"total": len(lines), "checked": sum(1 for g in got if g and g.get("status") != "offline"),
             "missing": [n for (n, _), g in zip(sorted(lines.items()), got) if g and g["status"] == "missing"],
-            "partial": [(n, g.get("note", "")) for (n, _), g in zip(sorted(lines.items()), got) if g and g["status"] == "partial"],
+            "partial": [(n, g.get("note", "")) for (n, _), g in zip(sorted(lines.items()), got) if g and g["status"] == "partial" and not g.get("conflicts")],
+            "conflicts": [(n, g["conflicts"]) for (n, _), g in zip(sorted(lines.items()), got) if g and g.get("conflicts")],
+            "unavailable": sum(1 for g in got if g and g.get("status") == "offline"),
+            "std": {n: srcverify.std_status(g) for (n, _), g in zip(sorted(lines.items()), got) if g},
             "marked": sum(1 for t in lines.values() if srcverify.MARK in t)}
+
+
+@app.get("/api/projects/{pid}/source_report")
+def project_source_report(pid: str):
+    """2.3.4 Source Verification Report: сколько источников, сверено, неполных, недоступных, возможно не по теме, что проверить руками."""
+    import srcreport
+    p = load_project(pid)
+    items = tu.parse_plan(p["plan"])
+    h = _src_heading(items)
+    lines = quality.source_lines(p["sections"].get(h, "") if h else "")
+    texts = [(i["heading"], p["sections"].get(i["heading"], "")) for i in tu.writable(items) if i["heading"] != h]
+    refs = quality.check_refs(texts, p["sections"].get(h, "") if h else "") if lines else {}
+    r = srcreport.build(p, lines, p.get("src_check") or {}, refs, p.get("link_check") or {})
+    r["has_list"] = bool(h)
+    return r
+
+
+@app.post("/api/projects/{pid}/source_links")
+def project_source_links(pid: str):
+    """Проверка, открываются ли ссылки из списка литературы. По кнопке: в сеть уходят только сами адреса."""
+    import srcreport
+    p = load_project(pid)
+    h = _src_heading(tu.parse_plan(p["plan"]))
+    urls = srcreport.URL_RE.findall(p["sections"].get(h, "") if h else "")
+    if not urls:
+        raise HTTPException(400, "В списке литературы нет ссылок")
+    res = srcreport.check_links(urls, load_settings()["proxy"], cache=p.get("link_check") or {})
+    with storage.LOCK:
+        cur = load_project(pid)
+        cur["link_check"] = {u: v for u, v in res.items() if u in set(urls)}
+        storage.write_json(ppath(pid), cur)  # без смены «updated»: текст работы не менялся
+    bad = [u for u in urls if not res[u]["ok"]]
+    return {"checked": len(set(urls)), "broken": len(set(bad))}
 
 
 @app.get("/api/projects/{pid}/refs_check")

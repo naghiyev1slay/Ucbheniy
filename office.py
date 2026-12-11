@@ -320,6 +320,8 @@ def build_docx(spec):
                     fc = OxmlElement("w:fldChar")
                     fc.set(qn("w:fldCharType"), kind)
                     r._r.append(fc)
+    import fileprops
+    fileprops.apply_core(doc.core_properties, getattr(doc, "_uw_title", ""))
     bio = io.BytesIO()
     doc.save(bio)
     return bio.getvalue()

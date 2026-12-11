@@ -6,13 +6,12 @@ function renderPersona(s) {
   const P = s.persona || {};
   const sel = (k, opts) => `<select class="in" data-per="${k}">${opts.map(o => `<option ${String(P[k] ?? '') === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
   const ap = $('#persona-app');
-  if (ap) ap.innerHTML = `<div class="card"><div class="card-h"><div><h2>🙂 Приложение под тебя</h2><p>Как приложение к тебе обращается, с чего открывается и показывать ли подсказки.</p></div><span class="saved" id="per-saved2"></span></div>
-    <div class="grid g3" style="gap:12px">
-      <label class="f"><span>Как к тебе обращаться</span><input class="in" data-per="name" value="${esc(P.name || '')}" placeholder="Например: Илькин"></label>
-      <label class="f"><span>Открывать при запуске</span><select class="in" data-per="start"><option value="home" ${P.start !== 'works' ? 'selected' : ''}>Главную</option><option value="works" ${P.start === 'works' ? 'selected' : ''}>Мои работы</option></select></label>
-      <label class="f"><span>Подсказки «?» и всплывающие</span><select class="in" data-per="tips"><option value="1" ${P.tips !== false ? 'selected' : ''}>Показывать</option><option value="0" ${P.tips === false ? 'selected' : ''}>Скрыть</option></select></label>
-    </div></div>`;
-  el.innerHTML = `<div class="card"><div class="card-h"><div><h2>📚 Умолчания для учёбы</h2><p>Что подставляется в новые работы и лабы: тип, объём, уровень, язык, стиль кода и объяснений.</p></div></div>
+  if (ap) ap.innerHTML = `<div class="card" data-sk="имя обращение стартовая страница запуск подсказки"><div class="card-h"><div><h2>${ic('user')} Приложение под тебя</h2></div><span class="saved" id="per-saved2"></span></div>
+    ${srow('Как к тебе обращаться', 'В приветствии на главной', `<input class="in" data-per="name" value="${esc(P.name || '')}" placeholder="Например: Илькин">`)}
+    ${srow('Открывать при запуске', '', `<select class="in" data-per="start"><option value="home" ${P.start !== 'works' ? 'selected' : ''}>Главную</option><option value="works" ${P.start === 'works' ? 'selected' : ''}>Мои работы</option></select>`)}
+    ${srow('Подсказки «?»', 'Значки с пояснениями возле настроек и кнопок', `<select class="in" data-per="tips"><option value="1" ${P.tips !== false ? 'selected' : ''}>Показывать</option><option value="0" ${P.tips === false ? 'selected' : ''}>Скрыть</option></select>`)}
+    </div>`;
+  el.innerHTML = `<div class="card" data-sk="умолчания тип работы объём страниц уровень дисциплина язык лаб среда разработки комментарии пожелания"><div class="card-h"><div><h2>${ic('book')} Умолчания для новых работ</h2><p>Что подставляется в новые работы и лабы: тип, объём, уровень, язык, стиль кода и объяснений.</p></div></div>
     <div class="grid g3" style="gap:12px">
       <label class="f"><span>Тип работы по умолчанию</span>${sel('work_type', ['Курсовой проект', 'Курсовая работа', 'Реферат', 'Доклад', 'Эссе', 'Отчёт по практике', 'Выпускная квалификационная работа', 'Научная статья'])}</label>
       <label class="f"><span>Объём по умолчанию, стр.</span><input class="in" type="number" data-per="pages" value="${esc(P.pages || 30)}"></label>

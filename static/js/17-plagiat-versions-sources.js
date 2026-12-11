@@ -1,6 +1,12 @@
 'use strict';
 // Учебный писатель: 17-plagiat-versions-sources. Все файлы делят одно глобальное пространство, порядок задан в index.html
 // ---------- отчёт Антиплагиата ----------
+const PLAG_NAMES = { quote: 'корректные цитаты', term: 'термины', biblio: 'библиография', boilerplate: 'шаблонные фразы', borrow: 'вероятные заимствования', manual: 'нужна оценка человека' };
+// разделы, где есть что перерабатывать: без классов (старый отчёт) берём все отмеченные
+function plagBorrowHeads(R) {
+  const marks = (R && R.marks) || {}, cls = (R && R.classes) || null;
+  return Object.keys(marks).filter(h => (marks[h] || []).length && (!cls || !cls[h] || Object.values(cls[h]).includes('borrow')));
+}
 function plagCard() {
   const R = S.P.plagiat;
   const list = R ? Object.entries(R.marks || {}) : [];
@@ -12,8 +18,10 @@ function plagCard() {
       <span class="badge">отмечено кусков ${R.fragments}</span><span class="badge accent">абзацев в работе ${list.reduce((a, [, v]) => a + v.length, 0)}</span>${R.lost ? `<span class="badge warn">не нашли место: ${R.lost}</span>` : ''}</div>
       ${(R.urls || []).length ? `<div class="small muted" style="margin-top:6px">Совпадения: ${R.urls.slice(0, 5).map(u => `<a href="${esc(u.url)}" target="_blank">${esc(u.url.replace(/^https?:\/\//, '').slice(0, 40))}</a> ${u.plagiat}%`).join(', ')}</div>` : ''}
       <div style="margin-top:8px">${list.map(([h, v]) => `<div class="row small" style="padding:3px 0"><span style="flex:1">${esc(h)}</span><span class="muted">абзацев: ${v.length}</span></div>`).join('') || '<div class="small muted">Отмеченные куски не совпали с текстом работы. Возможно, отчёт к другой версии.</div>'}</div>
-      ${list.length ? `<button class="btn primary" id="plag-go" style="margin-top:10px">${ic('wand')}Переписать отмеченные абзацы</button>` : ''}` : ''}
-    <div class="note" style="display:block;margin-top:12px"><b>Важно про Антиплагиат.</b> В 2026 году система стала находить признаки ИИ заметно чаще, а версия 2.0 смотрит, как текст менялся от черновика до финала. Надёжнее всего, когда ты перерабатываешь текст сам и можешь его защитить: для этого есть «Тренажёр защиты».</div></div>`;
+      ${R.counts ? `<div class="row wrap" style="gap:6px;margin-top:8px">${Object.entries(R.counts).filter(([, n]) => n).map(([k, n]) => `<span class="badge ${k === 'borrow' ? 'warn' : k === 'manual' ? 'accent' : 'ok'}">${esc(PLAG_NAMES[k] || k)}: ${n}</span>`).join('')}</div>
+        <div class="small muted" style="margin-top:6px">Цитаты со ссылкой, термины, библиография и шаблонные фразы совпадают законно и не переписываются. «Нужна оценка человека»: реши сам, обычно хватает добавить ссылку.</div>` : ''}
+      ${plagBorrowHeads(R).length ? `<button class="btn primary" id="plag-go" style="margin-top:10px">${ic('wand')}Переработать вероятные заимствования (${(R.counts || {}).borrow ?? list.reduce((a, [, v]) => a + v.length, 0)})</button>` : ''}` : ''}
+    <div class="note" style="display:block;margin-top:12px"><b>Процент совпадений не равен плагиату.</b> Результат зависит от правил конкретной системы, и оценивает его человек. Программа не обещает процент и не обходит проверку: никаких подмен букв и невидимых символов, только переработка своими словами с сохранением ссылок.<br><b>Важно про Антиплагиат.</b> В 2026 году система стала находить признаки ИИ заметно чаще, а версия 2.0 смотрит, как текст менялся от черновика до финала. Надёжнее всего, когда ты перерабатываешь текст сам и можешь его защитить: для этого есть «Тренажёр защиты».</div></div>`;
 }
 function bindPlag() {
   const up = $('#plag-up'); if (!up) return;
@@ -42,17 +50,31 @@ function bindPlag() {
   };
   const go = $('#plag-go'); if (!go) return;
   go.onclick = async () => {
-    const heads = Object.keys(S.P.plagiat.marks || {}); go.disabled = true;
+    const heads = plagBorrowHeads(S.P.plagiat); go.disabled = true;
+    const report = [];
     try { await api.post(`/api/versions/project/${S.P.id}`, { label: 'перед переписыванием по отчёту Антиплагиата', auto: true }); } catch (er) { /* не обязательно */ }
     for (const [i, h] of heads.entries()) {
       go.innerHTML = `<span class="spin"></span>${i + 1} из ${heads.length}: ${esc(h.slice(0, 30))}...`;
       try {
         const t = await streamPost('/api/stream/plagiat_section', { project_id: S.P.id, heading: h }, () => {});
-        if (t.trim().length > (S.P.sections[h] || '').length * 0.5) { snap('project', S.P.id, 'sections:' + h, S.P.sections[h], 'до переписывания по Антиплагиату'); S.P.sections[h] = t.trim(); await saveNow(); }
+        if (t.trim().length > (S.P.sections[h] || '').length * 0.5) {
+          const before = S.P.sections[h] || '';
+          snap('project', S.P.id, 'sections:' + h, before, 'до переписывания по Антиплагиату'); S.P.sections[h] = t.trim(); await saveNow();
+          try { const c = await api.post('/api/plagiat/paraphrase_check', { before, after: t.trim() }); if (c.issues.length) report.push([h, c.issues]); } catch (er) { /* проверка не обязательна */ }
+        }
       } catch (er) { toast(`${esc(h)}: ${esc(er.message)}`, 'err', 6000); }
     }
     delete S.P.plagiat.marks; S.P.plagiat.marks = {}; await saveNow();
     $('#plag-card').outerHTML = plagCard(); bindPlag();
+    if (report.length) {
+      const bg = document.createElement('div'); bg.className = 'modal-bg';
+      bg.innerHTML = `<div class="modal" style="width:min(680px,94vw);max-height:calc(var(--vh)*88);overflow:auto"><h2>${ic('alert')} Проверь пересказ</h2>
+        <p class="small muted">Текст переработан, прошлая версия каждого раздела сохранена в «Версиях». В этих разделах пересказ стоит перечитать:</p>
+        ${report.map(([h, xs]) => `<div style="margin-top:10px"><b>${esc(h)}</b>${xs.map(x => `<div class="small" style="margin-top:3px">• ${esc(x.text)}</div>`).join('')}</div>`).join('')}
+        <div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px"><button class="btn" data-ver>Открыть «Версии»</button><button class="btn primary" data-x>Понятно</button></div></div>`;
+      document.body.appendChild(bg);
+      bg.onclick = ev => { if (ev.target === bg || ev.target.closest('[data-x]')) bg.remove(); if (ev.target.closest('[data-ver]')) { bg.remove(); versionsModal('project', S.P.id); } };
+    }
     toast('Готово. Сравни с прошлой версией в «Версиях» и проверь отчёт заново.', 'ok', 6000);
   };
 }
@@ -68,7 +90,7 @@ async function versionsModal(kind, id) {
     items = (await api.get(`/api/versions/${kind}/${id}`)).items;
     bg.innerHTML = `<div class="modal" style="width:min(940px,95vw);max-height:calc(var(--vh)*92);overflow:auto">
       <div class="row"><h2>${ic('history')} Версии</h2><span class="spacer"></span><button class="btn ghost sm" data-close>${ic('x', 16)}</button></div>
-      <p class="small muted">Назови текущее состояние работы, например «черновик для сдачи». Перед правками по замечаниям, ночной очередью и режимом «максимально качественно» версия сохраняется сама.</p>
+      <p class="small muted">Сохрани версию с понятным именем. Перед большими правками это делается само.</p>
       <div class="row" style="gap:8px"><input class="in" id="vr-name" placeholder="Например: сдал руководителю 5 декабря" style="flex:1"><button class="btn primary" id="vr-add">${ic('check')}Сохранить версию</button></div>
       <div style="margin-top:12px;max-height:30vh;overflow:auto">${items.length ? items.map(v => `<div class="row" style="padding:7px 4px;border-bottom:1px solid var(--line2);gap:8px">
         <div style="flex:1;min-width:0"><b>${esc(v.label)}</b>${v.auto ? ' <span class="badge">авто</span>' : ''}<div class="small muted">${when(v.ts)} · ${fmt(v.words)} слов</div></div>

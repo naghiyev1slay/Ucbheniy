@@ -43,7 +43,7 @@ function renderRewrite() {
   $('#rw-mode').onchange = e => { R.mode = e.target.value; setMode(); };
   $('#rw-sm').onchange = e => { R.style_mode = e.target.value; };
   api.get('/api/skillmat').then(r => { const have = r.items.filter(i => i.have).map(i => i.id);
-    $('#rw-skm').textContent = have.length ? `Подключены материалы: ${have.join(', ')}` : 'Подробные материалы для редактуры и перевода можно подтянуть в «Настройки» → «Вид и текст»'; }).catch(() => {});
+    $('#rw-skm').textContent = have.length ? `Подключены материалы: ${have.join(', ')}` : 'Подробные материалы для редактуры и перевода можно подтянуть в «Настройки» → «Текст и стиль»'; }).catch(() => {});
   $('#rw-w').oninput = e => R.wishes = e.target.value;
   $('#rw-s').oninput = e => R.style = e.target.value;
   $('#rw-up').onclick = () => $('#rw-file').click();

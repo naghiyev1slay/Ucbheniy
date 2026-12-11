@@ -73,6 +73,19 @@ const IC = {
   check2: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/>',
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1Z"/>',
+  tool: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/>',
+  gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  panelClose: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M16 15l-3-3 3-3"/>',
+  panelOpen: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M14 9l3 3-3 3"/>',
+  palette: '<circle cx="13.5" cy="6.5" r="1.2"/><circle cx="17.5" cy="10.5" r="1.2"/><circle cx="8.5" cy="7.5" r="1.2"/><circle cx="6.5" cy="12.5" r="1.2"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.56-2.5 5.56-5.55C21.96 6 17.46 2 12 2Z"/>',
+  wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+  database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+  cmd: '<path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/>',
+  zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>',
+  activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  type: '<path d="M4 7V4h16v3M9 20h6M12 4v16"/>',
   eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
 };
 const ic = (n, s) => `<svg class="i" viewBox="0 0 24 24" ${s ? `style="width:${s}px;height:${s}px"` : ''}>${IC[n] || ''}</svg>`;
@@ -122,8 +135,8 @@ const api = {
       return new Promise((res, rej) => {
         const x = new XMLHttpRequest(), t = toast(`Загружаю «${file.name}»: 0%`, '', 600000), mb = (file.size / 1048576).toFixed(0);
         x.open('POST', url); x.setRequestHeader('X-UW-Token', UW_TOKEN); x.responseType = 'blob';
-        x.upload.onprogress = e => { if (e.lengthComputable) t.firstChild.textContent = `Загружаю «${file.name}» (${mb} МБ): ${Math.round(e.loaded / e.total * 100)}%`; };
-        x.upload.onload = () => { t.firstChild.textContent = `«${file.name}» загружен, обрабатываю...`; };
+        x.upload.onprogress = e => { if (e.lengthComputable) t.lastChild.textContent = `Загружаю «${file.name}» (${mb} МБ): ${Math.round(e.loaded / e.total * 100)}%`; };
+        x.upload.onload = () => { t.lastChild.textContent = `«${file.name}» загружен, обрабатываю...`; };
         x.onload = () => { t.remove(); res(new Response(x.response, { status: x.status, headers: { 'Content-Type': x.getResponseHeader('Content-Type') || 'application/json' } })); };
         x.onerror = () => { t.remove(); rej(new Error('Связь с приложением прервалась во время загрузки')); };
         x.send(f);
@@ -210,26 +223,59 @@ setInterval(async () => {
 function toast(msg, kind = '', ms = 4200) {
   const el = document.createElement('div');
   el.className = 'toast ' + kind;
+  el.setAttribute('role', kind === 'err' ? 'alert' : 'status');
+  el.insertAdjacentHTML('afterbegin', `<span class="t-ic">${ic({ ok: 'check', warn: 'alert', err: 'x' }[kind] || 'info')}</span>`);
   const body = document.createElement('div');
   body.style.flex = '1';
   body.textContent = unesc(msg);
   el.appendChild(body);
   $('#toasts').appendChild(el);
-  setTimeout(() => { el.style.opacity = '0'; el.style.transition = '.3s'; setTimeout(() => el.remove(), 300); }, ms);
+  // firstChild раньше был текстом; старые вызовы правят t.lastChild.textContent, поэтому отдаём прокси на тело
+  Object.defineProperty(el, 'firstChild', { get: () => body, configurable: true });
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 260); }, ms);
   return el;
 }
+// Esc закрывает верхнее модальное окно так же, как щелчок по затемнению
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.defaultPrevented) return;
+  const bgs = $$('.modal-bg'); const bg = bgs[bgs.length - 1]; if (!bg) return;
+  e.preventDefault();
+  bg.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+});
 
 function confirmBox(title, text, okLabel = 'Да', danger = false) {
   return new Promise(res => {
     const bg = document.createElement('div');
     bg.className = 'modal-bg';
-    bg.innerHTML = `<div class="modal"><h2>${esc(title)}</h2><p>${esc(text)}</p>
+    bg.innerHTML = `<div class="modal"><h2>${esc(title)}</h2><p style="white-space:pre-line">${esc(text)}</p>
       <div class="row" style="justify-content:flex-end"><button class="btn" data-r="0">Отмена</button>
       <button class="btn ${danger ? 'stop' : 'primary'}" data-r="1">${esc(okLabel)}</button></div></div>`;
     bg.addEventListener('click', e => { const r = e.target.dataset.r; if (r !== undefined || e.target === bg) { bg.remove(); res(r === '1'); } });
     document.body.appendChild(bg);
     $('[data-r="1"]', bg).focus();
   });
+}
+
+// выбор из трёх: «Заполнить», «Продолжить так», крестик (отмена). Возвращает 'go', 'fill' или null
+function choiceBox(title, text, fillLabel, goLabel) {
+  return new Promise(res => {
+    const bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = `<div class="modal"><h2>${esc(title)}</h2><p>${esc(text)}</p>
+      <div class="row" style="justify-content:flex-end;gap:8px"><button class="btn ghost" data-r="x">Отмена</button><button class="btn" data-r="go">${esc(goLabel)}</button>
+      <button class="btn primary" data-r="fill">${esc(fillLabel)}</button></div></div>`;
+    bg.addEventListener('click', e => { const r = e.target.closest('[data-r]'); if (r || e.target === bg) { bg.remove(); res(r && r.dataset.r !== 'x' ? r.dataset.r : null); } });
+    document.body.appendChild(bg);
+    $('[data-r="fill"]', bg).focus();
+  });
+}
+// перед генерацией: обязательные поля профиля «Мои данные». Пустые поля не превращаются в заглушки в тексте
+async function profileGate(kind) {
+  let r; try { r = await api.get('/api/profile/missing?kind=' + encodeURIComponent(kind)); } catch { return true; }
+  if (!r.missing.length) return true;
+  const a = await choiceBox('Не хватает данных для титульника', `Не заполнено: ${r.missing.map(x => x.label).join(', ')}. Без них в работе останутся пустые места.`, 'Заполнить', 'Продолжить так');
+  if (a === 'fill') { location.hash = '#/mydata'; return false; }
+  return a === 'go';
 }
 
 function cleanSection(text, heading) {

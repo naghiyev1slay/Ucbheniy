@@ -1,55 +1,83 @@
 'use strict';
 // Учебный писатель: 01-shell. Все файлы делят одно глобальное пространство, порядок задан в index.html
 // ---------- оболочка ----------
+// 2.5: основные разделы сверху, личное ниже. Остальные страницы живут вкладками внутри разделов
+// [ключ раздела, адрес, значок, подпись, группа]
 const NAV = [
-  ['#/home', 'grid', 'Главная'],
-  ['#/works', 'folder', 'Мои работы'],
-  ['#/labs', 'flask', 'Лабораторные'],
-  ['#/decks', 'slides', 'Презентации'],
-  ['#/knowledge', 'library', 'База знаний'],
-  ['#/quality', 'shield', 'Проверка качества'],
-  ['#/planner', 'calendar', 'Планировщик'],
-  ['#/archive', 'archive', 'Архив'],
-  ['sep'],
-  ['#/settings', 'sliders', 'Настройки'],
+  ['#/new', '#/new', 'plus', 'Создать', 'create'],
+  ['#/home', '#/home', 'home', 'Главная', 'main'],
+  ['#/works', '#/works', 'folder', 'Мои работы', 'main'],
+  ['#/tools', '#/toolkit', 'tool', 'Инструменты', 'main'],
+  ['#/quality', '#/quality', 'shield', 'Качество', 'main'],
+  ['#/mydata', '#/mydata', 'user', 'Мои данные', 'me'],
+  ['#/knowledge', '#/knowledge', 'library', 'База знаний', 'me'],
+  ['#/settings', '#/settings', 'gear', 'Настройки', 'me'],
 ];
-// редкие разделы не удалены, а собраны во вкладки внутри своих страниц: из постоянного поля зрения они ушли
+const NAV_GROUPS = { me: 'Личное' };
 const HUBS = {
-  '#/labs': [['#/labs', 'Лабораторные'], ['#/batches', 'Лабы extra: пакет из методички']],
-  '#/knowledge': [['#/knowledge', 'Мышечная память и мой стиль'], ['#/refs', 'Сданные и эталоны'], ['#/templates', 'Шаблоны']],
-  '#/quality': [['#/quality', 'Центр качества'], ['#/format', 'Оформление .docx'], ['#/check', 'Штампы'], ['#/rewrite', 'Переписать и перевести']],
-  '#/planner': [['#/planner', 'Центр задач'], ['#/deadlines', 'Дедлайны'], ['#/queue', 'Очередь на ночь']],
-  '#/archive': [['#/archive', 'Сданные работы'], ['#/archive/trash', 'Корзина'], ['#/archive/backups', 'Резервные копии']],
-  '#/settings': [['#/settings', 'Основные'], ['#/prompts', 'Промпты'], ['#/ailab', 'AI-лаборатория']],
+  '#/new': [['#/new', 'Новая работа']],
+  '#/home': [['#/home', 'Сводка']],
+  '#/works': [['#/works', 'Работы'], ['#/labs', 'Лабораторные'], ['#/decks', 'Презентации'], ['#/planner', 'Доска задач'],
+    ['#/deadlines', 'Дедлайны'], ['#/archive', 'Сданные'], ['#/archive/trash', 'Корзина']],
+  '#/tools': [['#/toolkit', 'Учебные инструменты'], ['#/rewrite', 'Переписать и перевести'], ['#/batches', 'Пакет лаб из методички'], ['#/queue', 'Очередь на ночь'], ['#/format', 'Оформление .docx'], ['#/check', 'Штампы']],
+  '#/quality': [['#/quality', 'Проверка']],
+  '#/mydata': [['#/mydata', 'Профиль и образцы']],
+  '#/knowledge': [['#/knowledge', 'Память и стиль'], ['#/refs', 'Сданные и эталоны'], ['#/templates', 'Шаблоны'], ['#/prompts', 'Промпты']],
+  '#/settings': [['#/settings', 'Настройки'], ['#/ailab', 'AI-лаборатория'], ['#/archive/backups', 'Резервные копии']],
 };
-const hubOf = h => { const base = h.split('?')[0]; for (const [k, tabs] of Object.entries(HUBS)) if (tabs.some(([t]) => base === t || base.startsWith(t + '/'))) return k;
-  if (/^#\/(p|new)\//.test(h) || h.startsWith('#/new')) return '#/works'; if (h.startsWith('#/lab/') || h.startsWith('#/batch/')) return '#/labs'; if (h.startsWith('#/deck/')) return '#/decks'; return null; };
+// самая длинная подходящая вкладка: «#/archive/backups» относится к настройкам, а не к «Сданным»
+function hubTab(h) {
+  const base = h.split('?')[0]; let best = null;
+  for (const [hub, tabs] of Object.entries(HUBS)) for (const [t] of tabs)
+    if ((base === t || base.startsWith(t + '/')) && (!best || t.length > best.tab.length)) best = { hub, tab: t };
+  return best;
+}
+const hubOf = h => { const b = hubTab(h); if (b) return b.hub;
+  if (/^#\/(p|new)\//.test(h) || h.startsWith('#/lab/') || h.startsWith('#/deck/')) return '#/works';
+  if (h.startsWith('#/batch/')) return '#/tools'; return null; };
 function addHubTabs(h) {
-  const hub = hubOf(h), tabs = HUBS[hub]; if (!tabs) return;
-  const base = h.split('?')[0];
-  if (!tabs.some(([t]) => base === t || (t !== hub && base.startsWith(t)) || base.startsWith(t + '/'))) return;
+  const b = hubTab(h); if (!b) return;
+  const tabs = HUBS[b.hub]; if (!tabs || tabs.length < 2) return;
   const page = $('#main .page'); if (!page || $('.hub-tabs', page)) return;
-  const cur = [...tabs].reverse().find(([t]) => base === t || base.startsWith(t + '/')) || tabs[0];
-  page.insertAdjacentHTML('afterbegin', `<div class="hub-tabs">${tabs.map(([t, n]) => `<a href="${t}" class="${cur[0] === t ? 'on' : ''}">${n}</a>`).join('')}</div>`);
+  page.insertAdjacentHTML('afterbegin', `<nav class="hub-tabs" aria-label="Вкладки раздела">${tabs.map(([t, n]) => `<a href="${t}" class="${b.tab === t ? 'on' : ''}">${n}</a>`).join('')}</nav>`);
 }
 function applyThemeIcon() {
-  const dark = document.documentElement.dataset.theme === 'dark';
-  const b = $('#theme-toggle'); if (b) b.innerHTML = ic(dark ? 'sun' : 'moon', 16);
+  const b = $('#theme-toggle'); if (!b) return;
+  const dark = isDark();
+  b.innerHTML = ic(dark ? 'sun' : 'moon', 16);
+  b.dataset.ntip = dark ? 'Светлая тема' : 'Тёмная тема';
+  b.setAttribute('aria-label', b.dataset.ntip);
+}
+function sideMini() { return document.documentElement.dataset.side === 'mini' || (innerWidth <= 900 && document.documentElement.dataset.side !== 'full'); }
+function applySideIcon() {
+  const b = $('#side-collapse'); if (!b) return;
+  const mini = sideMini();
+  b.innerHTML = ic(mini ? 'panelOpen' : 'panelClose', 17);
+  b.dataset.ntip = mini ? 'Развернуть панель' : 'Свернуть панель';
+  b.setAttribute('aria-label', b.dataset.ntip);
+}
+function toggleSide() {
+  const d = document.documentElement.dataset, mini = sideMini();
+  if (mini) { if (innerWidth <= 900) d.side = 'full'; else delete d.side; }
+  else d.side = 'mini';
+  try { localStorage.setItem('side', d.side || ''); } catch {}
+  applySideIcon();
 }
 function renderShell() {
-  applyThemeIcon();
-  $('#theme-toggle').onclick = () => {
-    const dark = document.documentElement.dataset.theme !== 'dark';
-    if (dark) document.documentElement.dataset.theme = 'dark'; else delete document.documentElement.dataset.theme;
-    try { localStorage.setItem('theme', dark ? 'dark' : 'light'); } catch {}
-    applyThemeIcon();
-  };
-  $('#logo').innerHTML = ic('pen', 19);
-  $('#nav-new').innerHTML = ic('plus') + 'Новая работа';
-  if (!$('#search-btn')) $('#nav-new').insertAdjacentHTML('afterend', `<button class="btn ghost" id="search-btn" style="margin-top:8px;justify-content:flex-start;color:var(--muted)">${ic('search')}Поиск <span class="small" style="margin-left:auto;opacity:.7">Ctrl+K</span></button>`);
-  $('#search-btn').onclick = searchModal;
-  $('#nav').innerHTML = NAV.map(n => n[0] === 'sep' ? '<div class="sep"></div>' :
-    `<a href="${n[0]}" data-nav="${n[0]}">${ic(n[1])}${n[2]}</a>`).join('');
+  applyThemeIcon(); applySideIcon();
+  $('#theme-toggle').onclick = () => toggleScheme();
+  $('#side-collapse').onclick = toggleSide;
+  addEventListener('resize', debounce(applySideIcon, 150));
+  $('#logo').innerHTML = ic('pen', 18);
+  $('#search-btn').innerHTML = `${ic('search', 16)}<span>Поиск и команды</span><kbd>Ctrl K</kbd>`;
+  $('#search-btn').onclick = () => searchModal();
+  $('#search-btn').dataset.ntip = 'Поиск и команды (Ctrl+K)';
+  let grp = null;
+  $('#nav').innerHTML = NAV.map(([key, href, icon, label, g]) => {
+    let pre = '';
+    if (g !== grp) { if (NAV_GROUPS[g]) pre = `<div class="nav-label">${NAV_GROUPS[g]}</div>`; grp = g; }
+    return pre + `<a href="${href}" data-nav="${key}" data-ntip="${label}" class="${g === 'create' ? 'nav-create' : ''}">${ic(icon)}<span class="lbl">${label}</span></a>`;
+  }).join('');
 }
 function setActiveNav(h) {
   const hub = hubOf(h);
@@ -59,6 +87,8 @@ async function refreshFoot() {
   renderActivity && renderActivity();
   try { S.settings = await api.get('/api/settings'); } catch { return; }
   const s = S.settings, m0 = s.models.find(x => x.id === s.model);
+  const ms = $('#side-mini-status');
+  if (ms) { ms.innerHTML = `<span class="dot ${s.has_key ? 'on' : 'off'}" style="margin:0"></span>`; ms.dataset.ntip = s.has_key ? 'Ключ подключён' : 'Нет API-ключа'; }
   const m = { label: (s.provider === 'octava' ? 'OctavApi · ' : '') + (m0 ? m0.label : /opus/i.test(s.model) ? 'Claude Opus 5.5' : s.model) };
   let sp = null; try { sp = await api.get('/api/usage'); } catch {}
   const lim = +(s.budget.limit_usd || 0), mon = sp ? sp.month : 0;
@@ -130,6 +160,8 @@ async function route() {
     else if (parts[1] === 'check') renderCheck();
     else if (parts[1] === 'prompts') await renderPrompts();
     else if (parts[1] === 'settings') await renderSettings();
+    else if (parts[1] === 'mydata') await renderMyData();
+    else if (parts[1] === 'toolkit') await renderToolkit(parts[2] || '');
     else if (parts[1].startsWith('works')) await renderWorks();
     else if (parts[1].startsWith('planner')) await renderPlanner();
     else if (parts[1].startsWith('quality')) await renderQuality();

@@ -4,7 +4,7 @@
 #   uv export --frozen --no-hashes --no-dev --no-emit-project --no-header -o requirements.txt
 [project]
 name = "uchebny-pisatel"
-version = "2.3"
+version = "2.3.4"
 description = "Курсовые, лабораторные, статьи и презентации на ключе Claude API"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"

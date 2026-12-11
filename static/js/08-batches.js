@@ -10,8 +10,8 @@ function renderActivity() {
   const el = $('#activity'); if (!el) return;
   const b = S.batch;
   const soon = (S.deadlines || []).filter(d => !d.done && d.date && daysLeft(d.date) <= 3);
-  const qa = S.qRun ? `<a href="#/queue"><span class="spin" style="border-color:#c9ccf7;border-top-color:var(--accent)"></span><span style="flex:1">Очередь: ${S.Q.items.filter(i => i.status).length} из ${S.Q.items.length}</span></a>` : '';
-  el.innerHTML = qa + (soon.length ? `<a href="#/deadlines" style="background:var(--warn-soft);color:var(--warn)">${ic('clock', 16)}<span style="flex:1">${soon.length} ${plural(soon.length, 'дедлайн', 'дедлайна', 'дедлайнов')} на этой неделе</span></a>` : '') + (b ? `<a href="#/batch/${b.B.id}/run"><span class="spin" style="border-color:#c9ccf7;border-top-color:var(--accent)"></span>
+  const qa = S.qRun ? `<a href="#/queue"><span class="spin dark"></span><span style="flex:1">Очередь: ${S.Q.items.filter(i => i.status).length} из ${S.Q.items.length}</span></a>` : '';
+  el.innerHTML = qa + (soon.length ? `<a href="#/deadlines" style="background:var(--warn-soft);color:var(--warn)">${ic('clock', 16)}<span style="flex:1">${soon.length} ${plural(soon.length, 'дедлайн', 'дедлайна', 'дедлайнов')} на этой неделе</span></a>` : '') + (b ? `<a href="#/batch/${b.B.id}/run"><span class="spin dark"></span>
     <span style="flex:1">Лабы extra: ${b.B.items.filter(i => i.status === 'done').length} из ${b.B.items.filter(i => i.selected && !i.skip).length}</span></a>` : '');
 }
 

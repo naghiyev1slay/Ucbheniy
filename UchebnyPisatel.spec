@@ -12,10 +12,21 @@ def safe_sub(name):
 hidden = (safe_sub("uvicorn") + safe_sub("webview") + safe_sub("anthropic") + safe_sub("pygments") + safe_sub("openpyxl")
           + ["clr", "win32com", "win32com.client", "pythoncom", "pywintypes", "multipart", "python_multipart",
              "pillow_heif", "matplotlib.backends.backend_agg",
-             "codetools", "office", "textru", "plagiat", "quality", "sources_db", "gost_frame", "hub", "diagrams", "pptx_export",
+             "codetools", "office", "askills", "studykit", "consistency", "qcheck", "labkit", "fileprops", "preflight", "srcverify", "srcreport", "logsafe", "secretstore", "qreport", "grammar", "procguard", "skillmat",  "textru", "plagiat", "quality", "sources_db", "gost_frame", "hub", "diagrams", "pptx_export",
              "docx_export", "docx_tools", "backup", "history", "runner", "usage", "storage", "llm",
              "difflib", "hashlib", "base64", "ctypes", "shutil", "pypdf", "PIL", "win32api", "win32con", "win32gui"])
-datas = [("static", "static"), ("srv", "srv"), ("VERSION", "."), ("README.md", "."), ("icon.ico", ".")]
+datas = [("static", "static"), ("srv", "srv"), ("academic_skills", "academic_skills"), ("docs/oss_candidates.json", "docs"), ("VERSION", "."), ("README.md", "."), ("icon.ico", "."),
+         ("THIRD_PARTY_NOTICES.md", "."), ("docs/USER_GUIDE.md", "docs")]
+# 2.3.4: в .exe попадают и тексты лицензий библиотек (папки *.dist-info с LICENSE): MIT, BSD и Apache требуют их сохранять
+from PyInstaller.utils.hooks import copy_metadata
+for pkg in ("fastapi", "starlette", "uvicorn", "python-multipart", "anthropic", "httpx", "httpcore", "anyio", "pydantic", "pydantic-core",
+            "python-docx", "lxml", "pypdf", "python-pptx", "pillow", "matplotlib", "numpy", "pygments", "openpyxl", "certifi",
+            "idna", "sniffio", "h11", "jiter", "distro", "typing-extensions", "et-xmlfile", "XlsxWriter", "pywebview", "contourpy",
+            "cycler", "fonttools", "kiwisolver", "packaging", "pyparsing", "python-dateutil", "six", "annotated-types", "click"):
+    try:
+        datas += copy_metadata(pkg)
+    except Exception:
+        pass
 for pkg in ("docx", "pptx", "webview", "certifi", "openpyxl"):
     try:
         datas += collect_data_files(pkg)

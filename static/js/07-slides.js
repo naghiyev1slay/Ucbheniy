@@ -208,6 +208,7 @@ async function slidesEditor(root) {
     const b = $('#sl-gen', root);
     if (S.busy === 'slides') { S.abort && S.abort.abort(); return; }
     if (S.busy) return;
+    if (!(await profileGate('deck'))) return;
     if (o.slides.length && !(await confirmBox('Создать заново?', 'Текущие слайды и правки будут заменены.', 'Создать заново'))) return;
     await X.saveNow();
     snap(S.ctx === 'deck' ? 'deck' : 'project', o.id, 'slides', o.slides, 'до пересоздания');
@@ -245,6 +246,7 @@ async function slidesEditor(root) {
         b.innerHTML = '<span class="spin"></span>Собираю...';
       }
       const r = await api.post(X.pptx());
+      if ((r.warnings || []).length) warn += `<div class="note warn" style="margin-top:10px"><b>Автопроверка слайдов:</b><br>${r.warnings.slice(0, 8).map(esc).join('<br>')}</div>`;
       $('#sl-res', root).innerHTML = `<div style="margin-top:12px">${exportRes(r, false).replace('в папке «Готовые работы»', 'PowerPoint, в папке «Готовые работы»')}</div>${warn}`;
     }
     catch (e) { toast(esc(e.message), 'err'); }

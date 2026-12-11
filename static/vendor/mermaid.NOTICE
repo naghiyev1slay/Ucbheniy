@@ -1,0 +1,8 @@
+mermaid.tiny.js: npm-пакет @mermaid-js/tiny 12.4.1 (MIT, Knut Sveidqvist и участники), файл dist/mermaid.tiny.js без изменений.
+Текст лицензии: mermaid.LICENSE. Сторонний код внутри сборки описан в mermaid.THIRD_PARTY_NOTICES (Pele, MIT).
+Зависимости, вошедшие в сборку, и их лицензии (по npm на 11.12.2026):
+  d3 7.9 (ISC), d3-sankey 0.12 (BSD-3-Clause), dagre-d3-es 7.0.14 (MIT), dompurify 3.5 (MPL-2.0 OR Apache-2.0, используется на условиях Apache-2.0),
+  chevrotain 13.2 (Apache-2.0), @mermaid-js/parser 2.0 (MIT), @braintree/sanitize-url 7 (MIT), @iconify/utils 3 (MIT),
+  dayjs 1.11 (MIT), es-toolkit 1.53 (MIT), katex 0.18 (MIT), marked 16 (MIT), roughjs 4.6 (MIT), stylis 4.4 (MIT),
+  ts-dedent 2.3 (MIT), @upsetjs/venn.js 2 (MIT), khroma 2.1 (MIT), lodash (MIT, комментарий в сборке).
+Полная сборка mermaid.min.js не используется: в ней есть elkjs (EPL-2.0 OR GPL-3.0-or-later), в tiny его нет.

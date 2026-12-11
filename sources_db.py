@@ -111,16 +111,53 @@ def cyberleninka(query, n=15, proxy=None):
         return out
 
 
+S2_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
+S2_ATTRIBUTION = "Данные о публикациях: Semantic Scholar (semanticscholar.org)"
+
+
+def semantic_scholar(query, n=15, since=None, proxy=None, client=None):
+    """Semantic Scholar Graph API (2.3.3). Уходит только текст запроса. Условия API требуют указывать источник данных:
+    в интерфейсе подпись S2_ATTRIBUTION. Без ключа запросы общие для всех пользователей и могут упереться в лимит."""
+    params = {"query": query, "limit": min(50, n), "fields": "title,year,authors,externalIds,venue,url,abstract,journal"}
+    if since:
+        params["year"] = f"{since}-"
+    own = client is None
+    c = client or httpx.Client(proxy=proxy or None, timeout=20, headers=UA)
+    try:
+        r = c.get(S2_URL, params=params)
+        if getattr(r, "status_code", 200) == 429:
+            raise RuntimeError("Semantic Scholar: слишком много запросов, попробуй через минуту")
+        r.raise_for_status() if hasattr(r, "raise_for_status") else None
+        out = []
+        for w in (r.json() or {}).get("data") or []:
+            title = _clean(w.get("title"))
+            if not title:
+                continue
+            ids = w.get("externalIds") or {}
+            doi = ids.get("DOI") or ""
+            j = w.get("journal") or {}
+            out.append({"title": title, "year": w.get("year"), "doi": doi, "authors": [_clean(a.get("name")) for a in w.get("authors") or []],
+                        "journal": _clean(j.get("name") or w.get("venue")), "volume": j.get("volume") or "", "issue": "",
+                        "pages": (j.get("pages") or "").strip(), "url": w.get("url") or (f"https://doi.org/{doi}" if doi else ""),
+                        "annotation": _clean(w.get("abstract"))[:300], "base": "Semantic Scholar"})
+        return out
+    finally:
+        if own:
+            c.close()
+
+
 def _key(t):
     return re.sub(r"[^\wа-яё]+", "", t.lower())[:80]
 
 
-def search(queries, n=30, since=None, proxy=None):
-    """Ищет по нескольким запросам в обеих базах, убирает повторы. Возвращает (записи, ошибки)."""
+def search(queries, n=30, since=None, proxy=None, bases=("cyberleninka", "openalex"), lang_ru=True):
+    """Ищет по нескольким запросам в выбранных базах, убирает повторы. Возвращает (записи, ошибки)."""
     found, seen, errors = [], set(), []
     for q in [q for q in queries if q.strip()][:4]:
-        for name, fn in (("КиберЛенинка", lambda q=q: cyberleninka(q, 12, proxy)),
-                         ("OpenAlex", lambda q=q: openalex(q, 12, since, True, proxy))):
+        fns = {"cyberleninka": ("КиберЛенинка", lambda q=q: cyberleninka(q, 12, proxy)),
+               "openalex": ("OpenAlex", lambda q=q: openalex(q, 12, since, lang_ru, proxy)),
+               "s2": ("Semantic Scholar", lambda q=q: semantic_scholar(q, 12, since, proxy))}
+        for name, fn in (fns[b] for b in bases if b in fns):
             try:
                 rows = fn()
             except Exception as e:  # noqa: BLE001

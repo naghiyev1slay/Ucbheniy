@@ -4,7 +4,9 @@ import contextvars
 import io
 import httpx
 import json
+import secretstore
 import storage
+from starlette.concurrency import run_in_threadpool  # noqa: F401  тяжёлое из async-обработчиков (srv/*) идёт в поток
 import os
 import re
 import zipfile
@@ -19,9 +21,11 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+import askills
 import codetools
 import office
 import textru
+import fileprops
 import skillmat
 import srcverify
 import plagiat
@@ -32,7 +36,7 @@ import textutils as tu
 from docx_export import DEFAULT_FMT, build_article_docx, build_docx, build_lab_docx, build_plain_docx, build_template_docx
 from llm import LLM, MODELS, friendly_error
 from pptx_export import THEMES, build_pptx, parse_slides
-from usage import DEFAULT_PRICES, Usage
+from usage import DEFAULT_PRICES, OLD_PRICE_DEFAULTS, Usage
 from backup import Backups, default_dir
 from history import History
 import docx_tools
@@ -43,6 +47,8 @@ APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).re
 RES_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))  # где лежат static и прочие ресурсы
 DATA_DIR = APP_DIR / "data"
 skillmat.DIR = DATA_DIR / "skills"
+askills.USER_DIR = DATA_DIR / "academic_skills"
+askills.LOG = DATA_DIR / "askills_route.jsonl"
 PROJECTS_DIR = DATA_DIR / "projects"
 LABS_DIR = DATA_DIR / "labs"
 DECKS_DIR = DATA_DIR / "decks"
@@ -151,6 +157,14 @@ async def local_only(request, call_next):
     hostname = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
     if hostname not in LOCAL_HOSTS:
         return JSONResponse({"detail": "Запрос не к локальному приложению"}, status_code=403)
+    # 2.3.4: предел размера запроса до чтения тела. Файлы проверяются ещё и по виду (UPLOAD_LIMITS), обычный JSON больше 50 МБ не бывает
+    try:
+        clen = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        return JSONResponse({"detail": "Некорректный заголовок Content-Length"}, status_code=400)
+    multipart = (request.headers.get("content-type") or "").startswith("multipart/")
+    if clen > (UPLOAD_LIMITS["update"][0] + 16 * MB if multipart else 50 * MB):
+        return JSONResponse({"detail": f"Запрос слишком большой ({clen // MB} МБ)"}, status_code=413)
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
         tok = request.headers.get("x-uw-token", "")
         origin = request.headers.get("origin", "")
@@ -226,7 +240,10 @@ def backups_list():
 
 @app.post("/api/backups/now")
 def backups_now():
-    return BACKUPS.make("вручную")
+    try:
+        return BACKUPS.make("вручную")
+    except OSError as e:
+        raise HTTPException(500, f"Копию сделать не удалось: {e}. Проверь, что папка копий доступна и на диске есть место.")
 
 
 @app.get("/api/net_check")
@@ -244,11 +261,67 @@ def net_check():
 
 @app.post("/api/backups/restore")
 def backups_restore(body: dict):
+    cur = load_settings()
     try:
-        BACKUPS.restore(body["name"], keep_key=load_settings()["api_key"])
+        r = BACKUPS.restore(body["name"], keep_secrets={"api_key": cur["api_key"], "textru_key": cur.get("textru_key", ""),
+                                                        "proxy": cur.get("proxy", "")})
     except FileNotFoundError:
         raise HTTPException(404, "Копия не найдена")
-    return {"ok": True}
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"ok": True, **r}
+
+
+# 2.3.4: удаление всех своих данных. Перед удалением обязательно делается проверенная резервная копия:
+# без неё ничего не удаляется. Настройки и ключи удаляются только по отдельной галочке.
+WIPE_DIRS = ("projects", "labs", "decks", "batches", "history", "figures", "shots", "summaries", "slide_photos", "lab_titles",
+             "samples", "toolkit", "trash", "academic_skills", "skills")
+
+
+@app.post("/api/data/export")
+def data_export():
+    """Все свои данные одним архивом: та же проверенная резервная копия, без ключей. Открывается папка с файлом."""
+    try:
+        made = BACKUPS.make("экспорт данных")
+    except OSError as e:
+        raise HTTPException(500, f"Архив не получился: {e}")
+    return {"name": made["name"], "path": made["path"]}
+
+
+@app.post("/api/data/wipe")
+def data_wipe(body: dict):
+    if body.get("confirm") != "УДАЛИТЬ":
+        raise HTTPException(400, "Для удаления впиши слово УДАЛИТЬ")
+    try:
+        made = BACKUPS.make("перед удалением всех данных")
+    except OSError as e:
+        raise HTTPException(500, f"Резервная копия не получилась, поэтому ничего не удалено: {e}")
+    import shutil
+    removed = 0
+    for d in WIPE_DIRS:
+        t = DATA_DIR / d
+        if t.exists():
+            removed += sum(1 for f in t.rglob("*") if f.is_file())
+            shutil.rmtree(t, ignore_errors=True)
+    for f in ("usage.json", "routing_log.json", "askills_route.jsonl", "askills_disabled.json"):
+        if (DATA_DIR / f).exists():
+            (DATA_DIR / f).unlink()
+            removed += 1
+    if body.get("settings"):
+        for f in (SETTINGS_PATH, SETTINGS_PATH.with_suffix(".json.bak")):
+            if f.exists():
+                f.unlink()
+                removed += 1
+    return {"removed": removed, "backup": made["name"], "backup_dir": str(BACKUPS.folder())}
+
+
+@app.get("/api/backups/plan")
+def backups_plan(name: str):
+    """Что именно вернёт полное восстановление: проверка копии и список работ в ней."""
+    try:
+        return BACKUPS.plan(name)
+    except FileNotFoundError:
+        raise HTTPException(404, "Копия не найдена")
 
 
 @app.get("/api/backups/docs")
@@ -265,6 +338,8 @@ def backups_restore_one(body: dict):
         BACKUPS.restore_one(body["name"], body["item"])
     except FileNotFoundError:
         raise HTTPException(404, "В копии нет такой работы")
+    except ValueError as e:
+        raise HTTPException(422, str(e))
     return {"ok": True}
 
 
@@ -342,7 +417,8 @@ def route_model(s, task, kind="model"):
 # список моделей отдаёт OpenAI-адрес /v1/models (проверка ключа без списания токенов).
 OCTAVA_BASE = "https://octavapi.shop"
 PROVIDERS = ("anthropic", "octava", "custom")
-PROFILE_KEYS = ["student", "group", "university", "faculty", "specialty", "department", "course", "city", "ministry", "supervisor", "gender"]
+PROFILE_KEYS = ["student", "group", "university", "faculty", "specialty", "department", "course", "city", "ministry", "supervisor", "gender",
+                "student_full", "student_en", "university_en", "supervisor_pos", "email", "year"]
 
 
 def default_settings():
@@ -358,6 +434,11 @@ def default_settings():
          "notify": {"on": True, "sound": True},
          "style_profile": {"use": False, "with_examples": True, "samples": [], "description": "", "examples": ""},
          "profile": {k: "" for k in PROFILE_KEYS}, "requirements": "", "format": dict(DEFAULT_FMT),
+         # «Качество»: 4 группы проверок, все включены и работают молча; стилизация после написания включена
+         "quality": {"style_after": True, "auto_run": True, "clean": True, "facts": True, "plagiat": True, "teacher": True,
+                     "plagiat_target": 80, "code_level": "auto", "seed": True, "skills": True},
+         # 2.3.3 «Учебные инструменты»: выключенные модули, адрес GROBID, согласие на запросы в Semantic Scholar
+         "toolkit": {"disabled": [], "grobid_url": "", "s2_consent": False, "pandoc_path": "", "jupyter_consent": False},
          "filter": dict(tu.DEFAULT_FILTER),
          "prices": json.loads(json.dumps(DEFAULT_PRICES)),
          "budget": {"limit_usd": 0, "rate_rub": 0, "block": True},
@@ -369,7 +450,7 @@ def default_settings():
 
 
 MEMORY_MAX = 40
-NESTED = ("profile", "format", "filter", "prices", "budget", "backup", "reseller", "task_models", "style_profile", "notify", "routing", "figures")
+NESTED = ("profile", "format", "filter", "prices", "budget", "backup", "reseller", "task_models", "style_profile", "notify", "routing", "figures", "quality", "toolkit")
 # прошлые значения по умолчанию: если в настройках лежит ровно такой текст, значит его не трогали, и берём новый
 OLD_FILTER_DEFAULTS = {"replacements": [tu.DEFAULT_REPLACEMENTS.replace("на сегодняшний день => сегодня\n", "в настоящее время => сейчас\nна сегодняшний день => сейчас\n")]}
 
@@ -378,7 +459,7 @@ def load_settings():
     s = default_settings()
     if SETTINGS_PATH.exists():
         try:
-            saved = storage.read_json(SETTINGS_PATH)
+            saved = secretstore.unseal(storage.read_json(SETTINGS_PATH))
         except ValueError:
             saved = {}
         f = saved.get("filter") or {}
@@ -387,6 +468,11 @@ def load_settings():
                 f.pop(k)
         for k in NESTED:
             v = saved.pop(k, {}) or {}
+            if k == "prices":  # ошибочные прошлые цены по умолчанию, которые пользователь не менял, заменяем актуальными
+                for m, olds in OLD_PRICE_DEFAULTS.items():
+                    for f2, oldv in olds.items():
+                        if isinstance(v.get(m), dict) and v[m].get(f2) == oldv:
+                            v[m][f2] = DEFAULT_PRICES[m][f2]
             if k in ("prices", "reseller"):
                 for kk, vv in v.items():
                     if isinstance(vv, dict) and isinstance(s[k].get(kk), dict):
@@ -405,6 +491,11 @@ def load_settings():
         s["model"] = s["style_model"] = s["search_model"] = m or MAIN_MODEL
         s["task_models"] = {k: "" for k in s["task_models"]}
     prompts.PROFILE["profile"] = s["profile"]
+    fileprops.PROFILE = s["profile"]
+    prompts.PROFILE["quality"] = s.get("quality") or {}
+    q = str((s.get("quality") or {}).get("code_level") or "auto")
+    c = fileprops.course_level(s["profile"])
+    prompts.PROFILE["_code_level"] = int(q) if q in ("1", "3") else (0 if q == "as_is" else (1 if c == 1 else 3 if c >= 2 else 0))
     prompts.PROFILE["requirements"] = s["requirements"]
     prompts.PROFILE["filter"] = s["filter"]
     prompts.PROFILE["style_profile"] = s["style_profile"]
@@ -447,7 +538,9 @@ def write_settings(s):
                 out[k] = sv
         else:
             out[k] = v
-    storage.write_json(SETTINGS_PATH, out)
+    out.pop("secrets_lost", None)
+    storage.write_json(SETTINGS_PATH, secretstore.seal(out))  # ключи на Windows шифруются DPAPI
+    secretstore.restrict(SETTINGS_PATH)
 
 
 def title_from_profile():
@@ -455,13 +548,29 @@ def title_from_profile():
     return {"ministry": pr.get("ministry", ""), "university": pr.get("university", ""), "faculty": pr.get("faculty", ""),
             "specialty": pr.get("specialty", ""), "department": pr.get("department", ""),
             "student": pr.get("student", ""), "group": pr.get("group", ""), "supervisor": pr.get("supervisor", ""),
-            "gender": pr.get("gender", ""), "city": pr.get("city", ""), "city_comma": bool(pr.get("city_comma")), "year": ""}  # пустой год = год сборки
+            "gender": pr.get("gender", ""), "city": pr.get("city", ""), "city_comma": bool(pr.get("city_comma")),
+            "year": pr.get("year", "")}  # пустой год = год сборки
+
+
+def title_merged(t):
+    """Титульник работы с подстановкой из профиля: пустые поля берутся из «Моих данных» на момент сборки,
+    чтобы профиль, заполненный позже создания работы, тоже попал в файл. Руководитель с должностью."""
+    base = title_from_profile()
+    pr = load_settings()["profile"]
+    if (pr.get("supervisor_pos") or "").strip() and (pr.get("supervisor") or "").strip():
+        base["supervisor"] = f"{pr['supervisor_pos'].strip()} {pr['supervisor'].strip()}"
+    out = dict(base)
+    out.update({k: v for k, v in (t or {}).items() if v not in ("", None)})
+    return out
 
 
 def public_settings(s):
     k = s["api_key"]
     env = os.environ.get("ANTHROPIC_API_KEY", "")
+    lost = s.get("secrets_lost") or []
     return {"has_key": bool(k), "key_hint": f"{k[:10]}…{k[-4:]}" if len(k) > 16 else "",
+            "key_storage": "зашифрован средствами Windows (DPAPI)" if secretstore.available() else "в файле настроек, доступном только тебе",
+            "key_lost": bool(lost),
             "provider": s.get("provider", "anthropic"), "provider_model": s.get("provider_model", ""), "main_model": MAIN_MODEL,
             "env_key_hint": f"{env[:10]}…{env[-4:]}" if env and not k and len(env) > 16 else "",
             "onedrive": "onedrive" in str(APP_DIR).lower(), "app_dir": str(APP_DIR),
@@ -469,7 +578,7 @@ def public_settings(s):
             "has_textru": bool(s.get("textru_key")), "skills": s.get("skills") or {}, "code": s["code"], "dotnet": codetools.dotnet_sdks()[-1:] or [], "persona": s["persona"],
             "proxy": s["proxy"], "base_url": s["base_url"], "api_format": s["api_format"], "model": s["model"],
             "style_model": s["style_model"], "search_model": s["search_model"], "task_models": s["task_models"],
-            "routing": s["routing"], "route_classes": ROUTE_CLASSES,
+            "routing": s["routing"], "route_classes": ROUTE_CLASSES, "quality": s["quality"],
             "gateway_models": GATEWAY_MODELS,
             "profile": s["profile"], "requirements": s["requirements"], "format": s["format"],
             "filter": s["filter"], "filter_default": tu.DEFAULT_FILTER, "memory": s.get("memory") or [], "notify": s["notify"],
@@ -529,7 +638,7 @@ SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
 def summarize(text, doc=None):
     """Выжимка длинной методички. Делается один раз на каждый уникальный текст и хранится в data/summaries."""
     import hashlib
-    h = hashlib.md5(text.encode("utf-8")).hexdigest()
+    h = hashlib.md5(text.encode("utf-8"), usedforsecurity=False).hexdigest()
     f = SUMMARY_DIR / f"{h}.txt"
     if f.exists():
         return f.read_text(encoding="utf-8")
@@ -599,7 +708,7 @@ def put_settings(body: dict):
         s["provider"] = body["provider"]
         if s["provider"] == "custom" and s.get("base_url") in ("", OCTAVA_BASE) and "base_url" not in body:
             s["base_url"] = ""
-    for k in ("profile", "format", "filter", "prices", "budget", "backup", "reseller", "task_models", "style_profile", "notify", "code", "persona", "skills"):
+    for k in ("profile", "format", "filter", "prices", "budget", "backup", "reseller", "task_models", "style_profile", "notify", "code", "persona", "skills", "quality"):
         if isinstance(body.get(k), dict):
             was = bool(s["reseller"].get("enabled"))
             s[k].update(body[k])
@@ -748,12 +857,28 @@ def test_key(body: dict | None = None):
 # ---------- разделы сервера ----------
 # server.py разбит на части по разделам (папка srv, пункт 19 чек-листа). Каждая часть выполняется в пространстве
 # имён этого модуля: функции видны друг другу как в одном файле, а код каждого раздела лежит в своём файле.
-SRV_PARTS = ['projects', 'uploads', 'generate', 'export', 'labs', 'decks', 'batches', 'tools', 'sources', 'queue', 'code', 'models', 'figures', 'memory', 'system']
+SRV_PARTS = ['projects', 'uploads', 'samples', 'generate', 'export', 'labs', 'decks', 'batches', 'tools', 'sources', 'queue', 'code', 'models', 'figures', 'memory', 'system', 'toolkit']
 for _part in SRV_PARTS:
     _f = RES_DIR / "srv" / f"{_part}.py"
     exec(compile(_f.read_text(encoding="utf-8"), str(_f), "exec"), globals())  # noqa: S102
 
 
+prompts.SAMPLE_HOOK = sample_for_prompt  # образцы из «Моих данных» в промпты: только форма, без текста
+prompts.RULES_HOOK = sample_rules_text
+
+
+def skill_hook(obj, stage, what, ctx):
+    """2.3.2: экспертные правила Academic Skills в запросы генерации. Выключается в «Качестве» → «Дополнительно»."""
+    if not (load_settings().get("quality") or {}).get("skills", True):
+        return ""
+    kind = "defense" if what == "defense" else askills.kind_of(obj, what)
+    doc = (obj or {}).get("id", "")
+    if kind in ("lab", "software"):
+        ctx = dict(ctx, lang=ctx.get("lang") or askills.lang_of(obj))
+    return askills.digest_block(kind, stage, ctx, doc=doc)
+
+
+prompts.SKILL_HOOK = skill_hook
 import hub  # noqa: E402  новый код учебного центра живёт в отдельном модуле (пункт 19: server.py дальше не растёт)
 hub.attach(sys.modules[__name__])
 app.include_router(hub.router)

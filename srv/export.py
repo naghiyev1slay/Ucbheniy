@@ -189,12 +189,19 @@ def code_entries(files, notes, prefix="", title="", language=""):
     def enc(f):
         bom = Path(f["name"]).suffix.lower() in (".c", ".cpp", ".cc", ".h", ".hpp", ".cxx", ".cs") and not f["content"].startswith("\ufeff")
         return (("\ufeff" if bom else "") + f["content"]).encode("utf-8")
+    import labkit
+    files, defense = labkit.defense_notes(files)  # метки [сложно] уходят из кода в «Подготовку к защите»
     out = []
     for f in code_layout(files, title, language):
         real = office.materialize(f) if office.is_spec(f["name"]) else None
         out.append((f"{prefix}{safe_rel(real[0] if real else f['name']).as_posix()}", real[1] if real else enc(f)))
-    if notes and notes.strip() and not any(Path(f["name"]).name.lower().startswith("readme") for f in files):
-        out.append((f"{prefix}Как запустить.txt", notes.strip().encode("utf-8")))
+    paths = [n[len(prefix):] for n, _ in out]
+    # инструкция по шаблону из того, что реально лежит в архиве; текст модели только если шаблон не подошёл
+    instr = labkit.run_instructions(paths, files, title) or (notes or "").strip()
+    if instr and not any(Path(f["name"]).name.lower().startswith("readme") for f in files):
+        out.append((f"{prefix}Как запустить.txt", instr.encode("utf-8")))
+    if defense:
+        out.append((f"{prefix}Подготовка к защите.txt", defense.encode("utf-8")))
     return out
 
 
@@ -224,20 +231,25 @@ def slide_images(p):
 
 
 def project_meta(p):
-    m = slide_meta(p["title"], p["topic"], p.get("work_type", ""), p.get("discipline", ""))
+    m = slide_meta(title_merged(p["title"]), p["topic"], p.get("work_type", ""), p.get("discipline", ""))
     m["images"] = slide_images(p)
     return m
 
 
 def render_work(p, items):
+    p = dict(p, title=title_merged(p.get("title")))
     e, fmt = p["export"], load_settings()["format"]
     if p["work_type"] == prompts.ARTICLE:
         # требования журнала важнее оформления курсовых: поля, кегль, интервал и отступ берём из них
         req = tu.parse_format_req((p.get("article") or {}).get("journal_req", ""))
+        fmt = {**fmt, **{k: v for k, v in sample_format("article").items() if k in fmt}}
         return build_article_docx(p, items, fmt=dict(fmt, **req), fix=e.get("fix", True), fig_dir=DATA_DIR / "figures")
     frame = project_frame(p)
+    smp = sample_format("course")  # оформление из образца курсовой в «Моих данных», если он загружен
+    if smp:
+        fmt = {**fmt, **{k: v for k, v in smp.items() if k in fmt}}
     return build_docx(p, items, fix=e.get("fix", True), title=e.get("title", True), toc=e.get("toc", True), fmt=fmt,
-                      fig_dir=DATA_DIR / "figures", frame=frame)
+                      fig_dir=DATA_DIR / "figures", frame=frame, title_tpl=None if frame else sample_title_tpl("course"))
 
 
 def project_frame(p):

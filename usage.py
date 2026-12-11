@@ -6,16 +6,24 @@ import threading
 import time
 from pathlib import Path
 
-# Цены в долларах за 1 млн токенов (по прайсу Anthropic на конец 2026 года, правятся в «Настройках»).
+# Цены в долларах за 1 млн токенов: platform.claude.com/docs/en/about-claude/pricing, сверено 11.12.2026. Правятся в «Настройках».
+# 2.3.4: прошлые ошибочные значения по умолчанию. Если в настройках лежат ровно они, их подменяет актуальная цена
+OLD_PRICE_DEFAULTS = {"claude-opus-5-5": {"cache_read": 0.40}, "claude-fable-5": {"cache_read": 0.25}}
 DEFAULT_PRICES = {
     "claude-sonnet-5-5": {"in": 2.0, "out": 10.0, "cache_read": 0.10, "cache_write": 2.50},
-    "claude-opus-5-5": {"in": 4.0, "out": 20.0, "cache_read": 0.40, "cache_write": 5.00},
+    "claude-opus-5-5": {"in": 4.0, "out": 20.0, "cache_read": 0.20, "cache_write": 5.00},
     # Haiku 5.5 дешевле, но при запросе длиннее 100 тыс. токенов все ставки умножаются на 5
     "claude-haiku-5-5": {"in": 0.10, "out": 0.50, "cache_read": 0.01, "cache_write": 0.125, "long_x": 5, "long_from": 100000},
     # Fable: тарифы Anthropic на 08.12.2026 (5.2 дешевле 5 и 5.1 на 20 %)
     "claude-fable-5-2": {"in": 8.0, "out": 40.0, "cache_read": 0.20, "cache_write": 10.0},
-    "claude-fable-5": {"in": 10.0, "out": 50.0, "cache_read": 0.25, "cache_write": 12.50},
+    "claude-fable-5": {"in": 10.0, "out": 50.0, "cache_read": 1.00, "cache_write": 12.50},
 }
+
+
+def known_model(model):
+    """Тариф известен точно: в имени модели есть семейство Claude. Иначе цена считается по Sonnet и помечается как примерная."""
+    m = (model or "").lower()
+    return any(k in m for k in ("opus", "sonnet", "haiku", "fable"))
 
 
 def price_key(model):
@@ -76,6 +84,8 @@ class Usage:
             d["in"] += inp + cr + cw
             d["out"] += out
             d["req"] += 1
+            if not known_model(model):
+                d["approx"] = d.get("approx", 0) + 1
             if doc:
                 key = f"{doc[0]}:{doc[1]}"
                 e = self.data["docs"].setdefault(key, {"name": doc[2] if len(doc) > 2 else "", "cost": 0, "req": 0})
@@ -128,7 +138,9 @@ class Usage:
     def _summary(self):
         days = sorted(self._days().items())[-31:]
         top = sorted(((k, dict(v)) for k, v in self.data["docs"].items()), key=lambda kv: -kv[1]["cost"])[:10]
-        return {"today": self.today(), "month": self.month(), "total": self.total(),
+        month = time.strftime("%Y-%m")
+        approx = sum(v.get("approx", 0) for k, v in self.data["days"].items() if k.startswith(month))
+        return {"today": self.today(), "month": self.month(), "total": self.total(), "approx_month": approx,
                 "units_today": self.data["days"].get(time.strftime("%Y-%m-%d"), {}).get("units", 0),
                 "days": [{"day": k, **v} for k, v in days],
                 "top": [{"key": k, **v} for k, v in top]}

@@ -1372,7 +1372,7 @@ wheels = [
 
 [[package]]
 name = "uchebny-pisatel"
-version = "2.3"
+version = "2.3.4"
 source = { virtual = "." }
 dependencies = [
     { name = "anthropic" },

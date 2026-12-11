@@ -9,34 +9,57 @@ async function renderHome() {
   const H = await api.get('/api/home');
   const name = ((S.settings && S.settings.persona) || {}).name || '';
   const total = H.counts.passed + H.counts.ready + H.counts.progress + H.counts.rework;
-  const card = (cls, icon, title, list, empty) => `<div class="home-card ${cls}"><div class="hc-h">${ic(icon, 18)}<b>${title}</b></div>
-    ${list.length ? list.map(x => `<a class="hc-item" href="${esc(x.href || '#/home')}"><div class="hc-t">${esc(x.title)}</div><div class="hc-s">${esc(x.text)}</div>${x.hint ? `<div class="hc-hint">${esc(x.hint)}</div>` : ''}</a>`).join('') : `<div class="hc-s" style="padding:6px 0">${empty}</div>`}</div>`;
+  const now = new Date(), date = now.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+  const item = x => `<a class="hc-item" href="${esc(x.href || '#/home')}"><div class="hc-t">${esc(x.title)}</div><div class="hc-s">${esc(x.text)}</div>${x.hint ? `<div class="hc-hint">${esc(x.hint)}</div>` : ''}</a>`;
+  // длинный список не растягивает главную: первые пункты видны, остальные по щелчку
+  const capped = (items, n, empty) => !items.length ? `<div class="empty-line">${empty}</div>` : items.slice(0, n).map(item).join('') +
+    (items.length > n ? `<details class="more"><summary class="small">Ещё ${items.length - n}</summary>${items.slice(n).map(item).join('')}</details>` : '');
+  const list = (items, empty) => items.length ? items.map(x => `<a class="hc-item" href="${esc(x.href || '#/home')}"><div class="hc-t">${esc(x.title)}</div><div class="hc-s">${esc(x.text)}</div>${x.hint ? `<div class="hc-hint">${esc(x.hint)}</div>` : ''}</a>`).join('') : `<div class="empty-line">${empty}</div>`;
+  const left = d => d <= 0 ? 'сегодня' : d === 1 ? 'завтра' : 'через ' + d + ' дн.';
+  // фоновые задачи: генерация в фоне, очередь на ночь, пакет лаб
+  const bgTasks = [];
+  if (S.bg) bgTasks.push(`<a class="task-row" href="${esc(S.bg.href)}"><span class="spin dark"></span><span style="flex:1;min-width:0"><b>${esc(bgTitle(S.bg))}</b><div class="small muted">${esc(S.running || 'работаю в фоне')}</div></span>${ic('arrow', 15)}</a>`);
+  if (S.qRun && S.Q) bgTasks.push(`<a class="task-row" href="#/queue"><span class="spin dark"></span><span style="flex:1">Очередь на ночь: ${S.Q.items.filter(i => i.status).length} из ${S.Q.items.length}</span>${ic('arrow', 15)}</a>`);
+  if (S.batch) bgTasks.push(`<a class="task-row" href="#/batch/${S.batch.B.id}/run"><span class="spin dark"></span><span style="flex:1">Пакет лаб: ${S.batch.B.items.filter(i => i.status === 'done').length} из ${S.batch.B.items.filter(i => i.selected && !i.skip).length}</span>${ic('arrow', 15)}</a>`);
   main().innerHTML = `<div class="page home">
-    <div class="row" style="align-items:flex-start"><div><div class="home-kicker">${DAYS[new Date().getDay()]} · учебный центр</div>
-      <h1 class="home-h">${GREET()}${name ? ', ' + esc(name) : ''}!</h1>
-      <p class="sub" style="margin:0">${H.attention.length ? `Сегодня есть ${H.attention.length} ${plural(H.attention.length, 'важное дело', 'важных дела', 'важных дел')}.` : H.active.length ? 'Срочного нет, можно спокойно продолжать.' : 'Начни с новой работы или лабораторной.'}</p></div>
-      <span class="spacer"></span>${H.has_key ? '<span class="badge ok" style="padding:6px 12px">Всё сохранено на этом компьютере</span>' : `<a class="btn primary" href="#/settings" onclick="S.setTab='ai'">${ic('key')}Подключить API-ключ</a>`}</div>
-    <div class="home-grid">
-      ${card('att', 'alert', 'Требует внимания', H.attention, 'Ничего не горит. Хорошо!')}
-      ${card('sug', 'bulb', 'Предложения', H.suggest.slice(1), 'Новых предложений нет.')}
-      <div class="home-card next"><div class="hc-h">${ic('calendar', 18)}<b>Следующий шаг</b></div>
-        ${H.next ? `<a class="hc-item" href="${esc(H.next.href)}"><div class="hc-t" style="font-size:17px">${esc(H.next.text)}</div><div class="hc-s">${esc(H.next.title)}</div></a>` : `<a class="hc-item" href="#/new"><div class="hc-t" style="font-size:17px">Создать новую работу</div></a>`}</div>
+    <div class="home-hero"><div><div class="eyebrow">${DAYS[now.getDay()]}, ${date}</div>
+      <h1 class="home-h">${GREET()}${name ? ', ' + esc(name) : ''}</h1>
+      <p class="sub">${H.attention.length ? `Сегодня ${H.attention.length} ${plural(H.attention.length, 'важное дело', 'важных дела', 'важных дел')}.` : H.active.length ? 'Срочного нет, можно спокойно продолжать.' : 'Начни с новой работы или лабораторной.'}</p></div>
+      <span class="spacer"></span>${H.has_key ? '' : `<a class="btn primary" href="#/settings" onclick="S.setTab='ai'">${ic('key')}Подключить API-ключ</a>`}</div>
+    <div class="qa-row">
+      <a class="qa main-qa" href="#/new"><span class="qi">${ic('plus')}</span><div><b>Новая работа</b><span>Курсовая, реферат, статья</span></div></a>
+      <a class="qa" href="#" data-qa-new="lab"><span class="qi">${ic('flask')}</span><div><b>Лабораторная</b><span>Код, запуск и отчёт</span></div></a>
+      <a class="qa" href="#" data-qa-new="deck"><span class="qi">${ic('slides')}</span><div><b>Презентация</b><span>Слайды по теме или работе</span></div></a>
+      <a class="qa" href="#/rewrite"><span class="qi">${ic('wand')}</span><div><b>Переписать текст</b><span>Своими словами или перевод</span></div></a>
     </div>
-    <div class="grid g2" style="margin-top:18px;align-items:start">
-      <div class="card"><div class="row"><h2>Активные работы</h2><span class="spacer"></span><a class="small" href="#/planner">Центр задач →</a></div>
-        ${H.active.length ? H.active.map(a => `<a class="row act-row" href="${esc(a.href)}"><span>${a.kind === 'lab' ? '🧪' : '📘'}</span><div style="flex:1;min-width:0"><b>${esc(a.title)}</b><div class="small muted">${esc(a.sub || '')}</div>
-          <div class="bar" style="margin-top:5px"><i style="width:${a.total ? a.done / a.total * 100 : 0}%"></i></div></div><span class="small muted">${a.done}/${a.total}</span></a>`).join('') : '<div class="small muted">Активных работ нет.</div>'}</div>
-      <div class="grid" style="gap:18px">
-        <div class="card"><div class="row"><h2>Ближайшие дедлайны</h2><span class="spacer"></span><a class="small" href="#/deadlines">Все →</a></div>
-          ${H.deadlines.length ? H.deadlines.map(d => `<div class="row" style="padding:5px 0"><span style="flex:1">${esc(d.title)}</span><span class="badge ${d.left <= 3 ? 'warn' : ''}">${d.left <= 0 ? 'сегодня' : d.left === 1 ? 'завтра' : 'через ' + d.left + ' дн.'}</span></div>`).join('') : '<div class="small muted">Дедлайнов нет. Добавь их в «Планировщике».</div>'}</div>
-        <div class="card"><h2>Общий прогресс</h2>
-          <div class="row wrap" style="gap:6px;margin-top:6px"><span class="badge ok">сдано ${H.counts.passed}</span><span class="badge accent">готово к сдаче ${H.counts.ready}</span><span class="badge">в работе ${H.counts.progress}</span>${H.counts.rework ? `<span class="badge warn">на доработке ${H.counts.rework}</span>` : ''}</div>
-          ${total ? `<div class="bar" style="margin-top:10px;height:10px"><i style="width:${(H.counts.passed + H.counts.ready) / total * 100}%"></i></div>` : ''}
-          <div class="small muted" style="margin-top:8px">Сегодня изменено работ: ${H.today.changed}, потрачено ${money(H.today.spent || 0)}.</div></div>
-        <div class="card"><h2>Последние документы</h2>
-          ${H.recent.length ? H.recent.map(f => `<div class="row" style="padding:4px 0"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(f.rel)}">${esc(f.name)}</span><button class="btn sm ghost" data-open-path="${esc(f.path)}">${ic('open', 13)}</button></div>`).join('') : '<div class="small muted">Пока ничего не собрано.</div>'}</div>
-      </div></div></div>`;
-  main().onclick = e => { const o = e.target.closest('[data-open-path]'); if (o) api.post('/api/open', { path: o.dataset.openPath }).catch(er => toast(esc(er.message), 'err')); };
+    <div class="home-cols"><div>
+      ${H.next ? `<a class="card qa" href="${esc(H.next.href)}" style="padding:16px 18px"><span class="qi">${ic('arrow')}</span><div style="min-width:0"><div class="eyebrow" style="margin-bottom:2px">Следующий шаг</div><b style="font-size:15.5px">${esc(H.next.text)}</b><span>${esc(H.next.title)}</span></div></a>` : ''}
+      <div class="card"><div class="sec-h"><h2>Продолжить</h2><a href="#/works">Все работы</a></div>
+        ${H.active.length ? H.active.slice(0, 6).map(a => `<a class="row act-row" href="${esc(a.href)}"><span class="ai">${a.kind === 'lab' ? ic('flask', 17) : ic('book', 17)}</span><div style="flex:1;min-width:0"><b>${esc(a.title)}</b><div class="small muted">${esc(a.sub || '')}</div>
+          <div class="bar" style="margin-top:6px"><i style="width:${a.total ? a.done / a.total * 100 : 0}%"></i></div></div><span class="small muted">${a.done}/${a.total}</span></a>`).join('') + (H.active.length > 6 ? `<a class="small" href="#/planner" style="display:block;margin-top:8px">И ещё ${H.active.length - 6} на доске задач</a>` : '') : '<div class="empty-line">Активных работ нет. Самое время начать новую.</div>'}</div>
+      <div class="card"><div class="sec-h"><h2>Последние документы</h2><a href="#" data-open-exports>Папка</a></div>
+        ${H.recent.length ? H.recent.map(f => `<div class="task-row"><span style="color:var(--muted)">${ic('file', 16)}</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(f.rel)}">${esc(f.name)}</span><button class="btn sm ghost icon" data-open-path="${esc(f.path)}" data-btip="Открыть файл">${ic('open', 14)}</button></div>`).join('') : '<div class="empty-line">Пока ничего не собрано.</div>'}</div>
+    </div><div>
+      <div class="home-card att"><div class="hc-h">${ic('alert', 18)}<b>Требует внимания</b></div>${capped(H.attention, 4, 'Ничего не горит. Хорошо!')}</div>
+      <div class="card"><div class="sec-h"><h2>Фоновые задачи</h2><a href="#/queue">Очередь</a></div>${bgTasks.join('') || '<div class="empty-line">Сейчас ничего не выполняется.</div>'}</div>
+      <div class="card"><div class="sec-h"><h2>Дедлайны</h2><a href="#/deadlines">Все</a></div>
+        ${H.deadlines.length ? H.deadlines.map(d => `<div class="task-row"><span style="flex:1">${esc(d.title)}</span><span class="badge ${d.left <= 3 ? 'warn' : ''}">${left(d.left)}</span></div>`).join('') : '<div class="empty-line">Дедлайнов нет. Добавь их во вкладке «Дедлайны».</div>'}</div>
+      <div class="card"><div class="sec-h"><h2>Прогресс</h2><a href="#/planner">Доска</a></div>
+        <div class="grid g4" style="gap:8px"><div class="mini-stat"><b>${H.counts.passed}</b><span>сдано</span></div><div class="mini-stat"><b>${H.counts.ready}</b><span>готово</span></div><div class="mini-stat"><b>${H.counts.progress}</b><span>в работе</span></div><div class="mini-stat"><b style="${H.counts.rework ? 'color:var(--warn)' : ''}">${H.counts.rework}</b><span>доработка</span></div></div>
+        ${total ? `<div class="bar" style="margin-top:12px;height:8px"><i style="width:${(H.counts.passed + H.counts.ready) / total * 100}%"></i></div>` : ''}
+        <div class="small muted" style="margin-top:10px">Сегодня изменено работ: ${H.today.changed}, потрачено ${money(H.today.spent || 0)}.</div></div>
+      ${H.suggest.length > 1 ? `<details class="disc home-card sug" style="padding:0"><summary>${ic('bulb', 16)} Предложения <span>${H.suggest.length - 1}</span></summary><div class="disc-b">${list(H.suggest.slice(1), '')}</div></details>` : ''}
+    </div></div></div>`;
+  main().onclick = async e => {
+    const o = e.target.closest('[data-open-path]'); if (o) { e.preventDefault(); api.post('/api/open', { path: o.dataset.openPath }).catch(er => toast(esc(er.message), 'err')); return; }
+    if (e.target.closest('[data-open-exports]')) { e.preventDefault(); api.post('/api/open', {}); return; }
+    const q = e.target.closest('[data-qa-new]'); if (!q) return;
+    e.preventDefault();
+    try {
+      if (q.dataset.qaNew === 'lab') { const l = await api.post('/api/labs', {}); location.hash = `#/lab/${l.id}/task`; }
+      else { const x = await api.post('/api/decks', {}); location.hash = `#/deck/${x.id}`; }
+    } catch (er) { toast(esc(er.message), 'err'); }
+  };
 }
 
 // ---------- центр задач (канбан) ----------
@@ -75,7 +98,7 @@ async function renderQuality() {
   const [works, labs] = await Promise.all([api.get('/api/projects'), api.get('/api/labs')]);
   const q = new URLSearchParams((location.hash.split('?')[1] || ''));
   const sel = q.get('project') ? 'project:' + q.get('project') : q.get('lab') ? 'lab:' + q.get('lab') : (works[0] ? 'project:' + works[0].id : labs[0] ? 'lab:' + labs[0].id : '');
-  main().innerHTML = `<div class="page"><h1>Центр качества</h1><p class="sub">Проверка перед сдачей: методичка, полнота разделов, источники, таблицы и рисунки, код, оформление Word. Всё без интернета и бесплатно, кроме кнопок с ✨.</p>
+  main().innerHTML = `<div class="page"><h1>Центр качества</h1><p class="sub">Проверка перед сдачей без интернета и бесплатно, кроме кнопок с ✨.</p>
     <div class="row" style="gap:8px"><select class="in" id="qc-doc" style="flex:1">${works.map(w => `<option value="project:${w.id}" ${sel === 'project:' + w.id ? 'selected' : ''}>📘 ${esc(w.name || w.topic || 'Работа')}</option>`).join('')}${labs.map(l => `<option value="lab:${l.id}" ${sel === 'lab:' + l.id ? 'selected' : ''}>🧪 ${esc(l.name || (l.number ? 'ЛР ' + l.number : 'Лабораторная'))}</option>`).join('')}</select>
       <button class="btn primary" id="qc-go">${ic('shield')}Проверить</button></div>
     <div id="qc-out" style="margin-top:16px"></div></div>`;
@@ -93,7 +116,7 @@ async function renderQuality() {
           ${g.problems.length ? `<ul style="margin:8px 0 0 30px">${g.problems.map(x => `<li class="small" style="margin-bottom:3px">${esc(x)}</li>`).join('')}</ul>` : ''}
           ${W.length ? `<div class="small" style="margin:8px 0 0 30px;color:var(--warn)"><b>Предупреждения:</b></div><ul style="margin:4px 0 0 30px">${W.map(x => `<li class="small muted" style="margin-bottom:3px">${esc(x)}</li>`).join('')}</ul>` : ''}
           ${!g.skipped && !g.problems.length && !W.length ? `<div class="small muted" style="margin:6px 0 0 30px">${esc(g.ok)}</div>` : ''}</div>`; }).join('')}
-        <div class="card"><h3>✍️ Вычитка орфографии</h3><p class="small muted">Claude ищет орфографические, пунктуационные и грамматические ошибки во всём тексте и показывает правки списком. Стиль не меняет. Стоит токенов: примерно как один проход по тексту.</p>
+        <div class="card"><h3>✍️ Вычитка орфографии</h3><p class="small muted">Орфография, пунктуация и грамматика списком правок. Стиль не меняется.</p>
           <button class="btn sm" id="qc-proof">${ic('check2', 14)}Вычитать${kind === 'lab' ? ' отчёт' : ' работу'}</button><div id="qc-proof-out"></div></div>
         ${kind === 'project' ? `<div class="card"><h3>✨ Проверки с Claude</h3><p class="small muted">Стоят токенов, поэтому по кнопке.</p><div class="row wrap" style="gap:8px">
           <a class="btn sm" href="#/p/${id}/export">Чек-лист по методичке</a><a class="btn sm" href="#/p/${id}/code">Code review программы</a><button class="btn sm" data-mq="${id}">${ic('sparkles', 13)}Сделать максимально качественно</button></div></div>` : ''}`;
@@ -138,7 +161,7 @@ async function renderQuality() {
 function maxQualityModal(pid) {
   const bg = document.createElement('div'); bg.className = 'modal-bg';
   bg.innerHTML = `<div class="modal" style="width:min(560px,94vw)"><h2>${ic('sparkles')} Максимально качественно</h2>
-    <p class="small muted">Приложение допишет недостающее, проверит каждый раздел, исправит найденное и проверит снова. Перед стартом сохранится версия, в конце будет отчёт по циклам. Работает через «Очередь на ночь»: можно уйти, компьютер не уснёт.</p>
+    <p class="small muted">Допишет недостающее, проверит и исправит разделы, проверит снова. Перед стартом сохранится версия.</p>
     <div class="grid g2" style="gap:12px"><label class="f"><span>Циклов проверки и исправления</span><input class="in" type="number" id="mq-c" min="1" max="5" value="2"></label>
       <label class="f"><span>Бюджет, $ <em>0 = без ограничения</em></span><input class="in" type="number" id="mq-b" min="0" step="0.5" value="3"></label></div>
     <label class="switch" style="margin-top:8px"><input type="checkbox" id="mq-sl"><i></i>Ещё презентация и материалы к защите</label>
@@ -262,7 +285,7 @@ async function renderAiLab() {
         <div class="row wrap" style="gap:8px;margin-top:8px"><button class="btn primary" id="al-run">${ic('play')}Запустить сравнение</button><button class="btn" id="al-judge" disabled>${ic('star')}Оценить судьёй</button><button class="btn ghost" id="al-save">Сохранить конфигурацию</button></div></div>
       <div><div id="al-res"></div>
         <div class="card"><h3>Сохранённые конфигурации</h3><div id="al-cfg">${st.configs.length ? st.configs.map(c => `<div class="row" style="padding:5px 0;gap:6px"><span style="flex:1"><b>${esc(c.name)}</b> <span class="small muted">${esc(c.model || '')}</span></span><button class="btn sm" data-al-load="${esc(c.name)}">Загрузить</button><button class="btn sm ghost danger" data-al-del="${esc(c.name)}">${ic('trash', 12)}</button></div>`).join('') : '<div class="small muted">Пока пусто.</div>'}</div></div>
-        <div class="card" id="sc-card"><h3>Сценарии агентов</h3><p class="small muted">Цепочка шагов: каждый шаг получает исходные данные {input}, ответ прошлого шага {prev} или любого шага {шаг1}, {шаг2}. Например: «составь план» → «напиши по плану» → «проверь и исправь».</p>
+        <div class="card" id="sc-card"><h3>Сценарии агентов</h3><p class="small muted">Цепочка шагов: {input} исходные данные, {prev} ответ прошлого шага, {шаг1} ответ любого шага.</p>
           <div class="row" style="gap:6px"><select class="in" id="sc-pick" style="flex:1"><option value="">новый сценарий</option>${st.scenarios.map(x => `<option>${esc(x.name)}</option>`).join('')}</select><button class="btn sm ghost danger" id="sc-del">${ic('trash', 13)}</button></div>
           <label class="f"><span>Исходные данные {input}</span><textarea class="ta" id="sc-in" rows="3" placeholder="Тема, задание или текст"></textarea></label>
           <div id="sc-steps"></div>
@@ -351,7 +374,7 @@ async function renderAiLab() {
 const MEMK = { arch: '🏛 Архитектура', tech: '🧰 Технологии', decision: '✅ Решения', error: '🐞 Ошибки', remark: '👩‍🏫 Замечания', rule: '⛔ Нельзя нарушать' };
 function projectMemoryCard() {
   const M = S.P.project_memory || [];
-  return `<div class="card" id="pm-card" style="margin-top:18px"><div class="card-h"><div><h2>🧠 Память этой работы</h2><p>Что выбрано и решено именно в этой работе: архитектура, технологии, решения, ошибки, замечания. Каждый раздел получает только то, что к нему относится.</p></div>
+  return `<div class="card" id="pm-card" style="margin-top:18px"><div class="card-h"><div><h2>🧠 Память этой работы</h2><p>Решения этой работы: архитектура, технологии, ошибки, замечания. Каждый раздел получает своё.</p></div>
     <button class="btn" id="pm-collect">${ic('sparkles')}Собрать из работы</button></div>
     <div id="pm-list">${M.length ? M.map((m, i) => `<div class="row" style="gap:6px;padding:4px 0"><span class="badge" style="white-space:nowrap">${MEMK[m.kind] || m.kind}</span><span style="flex:1" class="small">${esc(m.text)}</span>
       <label class="switch small" title="Учитывать"><input type="checkbox" data-pm-on="${i}" ${m.on !== false ? 'checked' : ''}><i></i></label><button class="btn sm ghost" data-pm-del="${i}">${ic('x', 12)}</button></div>`).join('') : '<div class="small muted">Пока пусто. Замечания преподавателя попадают сюда сами.</div>'}</div>

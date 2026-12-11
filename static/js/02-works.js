@@ -92,7 +92,7 @@ function manualBox(d, isNew) {
   const name = isNew ? (S.newFile && S.newFile.name) : d.manual_name;
   if (name) {
     const chars = isNew ? '' : ` · ${fmt((d.manual || '').length)} символов`;
-    return `<div class="row"><div class="export-res" style="flex:1;background:var(--accent-soft);border-color:#d7d9fb">
+    return `<div class="row"><div class="export-res" style="flex:1;background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 25%,transparent)">
       <div class="ico" style="color:var(--accent)">${ic('book', 22)}</div><div><b>${esc(name)}</b><div class="small muted">Методичка подключена${chars}</div></div>
       <span class="spacer"></span><button class="btn sm" data-act="manual-pick">Заменить</button><button class="btn sm ghost danger" data-act="manual-rm">${ic('x', 15)}</button></div></div>${pdfToggle(d, isNew)}`;
   }
@@ -204,6 +204,10 @@ function renderNew() {
   main().innerHTML = `<div class="page" style="max-width:1000px">
     <div class="hero"><h1>Что будем <span class="grad">писать</span>?</h1>
       <p class="sub">Заполни тему и пожелания. Дальше будет план, который можно поправить, потом текст по разделам.</p></div>
+    <div class="new-kinds"><button class="nk on">${ic('file', 18)}<b>Текстовая работа</b><span>курсовая, реферат, статья, ВКР</span></button>
+      <button class="nk" id="nk-lab">${ic('flask', 18)}<b>Лабораторная</b><span>код, запуск, отчёт</span></button>
+      <button class="nk" id="nk-deck">${ic('slides', 18)}<b>Презентация</b><span>слайды и заметки</span></button></div>
+    <div class="small muted" id="nk-prof" style="margin:-4px 0 14px"></div>
     <div id="nf">${paramsFields(d, true)}</div>
     <div class="row" style="justify-content:flex-end;margin-top:20px">
       <span class="muted small">${S.settings && !S.settings.has_key ? 'Сначала добавь API-ключ в настройках' : ''}</span>
@@ -211,6 +215,15 @@ function renderNew() {
   const root = $('#nf');
   bindFields(root, d);
   bindManual(root, true);
+  $('#nk-lab').onclick = async () => { const l = await api.post('/api/labs', {}); location.hash = `#/lab/${l.id}/task`; };
+  $('#nk-deck').onclick = async () => { const x = await api.post('/api/decks', {}); location.hash = `#/deck/${x.id}`; };
+  // одна строка вместо повторных вопросов: профиль и образец титульника из «Моих данных»
+  Promise.all([api.get('/api/profile/missing?kind=project'), api.get('/api/samples')]).then(([m, sm]) => {
+    const tit = sm.slots.find(s => s.slot === 'title' || s.slot === 'course' && s.sample && s.sample.has_title);
+    const el = $('#nk-prof'); if (!el) return;
+    el.innerHTML = (m.missing.length ? `Профиль: не хватает ${m.missing.map(x => esc(x.label)).join(', ')}` : 'Профиль подключён')
+      + (tit && tit.sample ? ' · образец титульника подключён' : ' · титульник по встроенному шаблону') + ' · <a href="#/mydata">изменить</a>';
+  }).catch(() => {});
   $('#create').onclick = async () => {
     if (!d.topic.trim()) { toast('Укажи тему работы', 'warn'); $('[data-bind="topic"]').focus(); return; }
     const btn = $('#create'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Создаю...';

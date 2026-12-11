@@ -40,7 +40,7 @@ class Backups:
     def state_hash(self):
         """Отпечаток данных. Служебные поля самих копий (время, отпечаток) в него не входят,
         иначе запись об очередной копии меняла бы отпечаток и копии делались бы впустую каждые полчаса."""
-        h = hashlib.md5()
+        h = hashlib.md5(usedforsecurity=False)
         for f in self._files():
             if f.name == "usage.json":
                 continue
@@ -57,23 +57,87 @@ class Backups:
             h.update(f"{f}:{st.st_size}:{int(st.st_mtime)}".encode())
         return h.hexdigest()
 
+    SECRET_KEYS = ("api_key", "textru_key")
+
+    @classmethod
+    def strip_secrets(cls, s):
+        """Ключи и пароль прокси в копию не попадают (если пользователь сам не включил «сохранять ключ»)."""
+        for k in cls.SECRET_KEYS:
+            if k in s:
+                s[k] = ""
+        s.pop("secrets", None)  # зашифрованные ключи тоже не копируем: на другом компьютере они всё равно не расшифруются
+        px = str(s.get("proxy") or "")
+        if "@" in px:  # http://логин:пароль@хост:порт → http://хост:порт
+            scheme, _, rest = px.rpartition("://")
+            s["proxy"] = (scheme + "://" if scheme else "") + rest.rsplit("@", 1)[1]
+        return s
+
+    @staticmethod
+    def verify(path):
+        """Целостность копии: архив читается, контрольные суммы сходятся, каждый JSON разбирается.
+        Возвращает (ok, причина, число документов)."""
+        try:
+            with zipfile.ZipFile(path) as z:
+                bad = z.testzip()
+                if bad:
+                    return False, f"повреждён файл внутри архива: {bad}", 0
+                names = z.namelist()
+                if "backup_info.json" not in names:
+                    return False, "это не резервная копия приложения (нет backup_info.json)", 0
+                docs = 0
+                for n in names:
+                    if n.endswith(".json"):
+                        try:
+                            json.loads(z.read(n))
+                        except ValueError:
+                            return False, f"файл {n} внутри копии не читается", 0
+                        docs += n.startswith(("data/projects/", "data/labs/"))
+                return True, "", docs
+        except zipfile.BadZipFile:
+            return False, "архив повреждён или обрезан", 0
+        except OSError as e:
+            return False, f"файл не читается: {e}", 0
+
     def make(self, reason="авто"):
         with self._lock:
             cfg = self.get_cfg()
             folder = self.folder()
             name = f"Резервная копия {time.strftime('%Y-%m-%d %H-%M-%S')}.zip"
             target = folder / name
-            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
-                for f in self._files():
-                    if f.name == "settings.json" and not cfg.get("include_key"):
-                        s = json.loads(f.read_text(encoding="utf-8"))
-                        s["api_key"] = ""
-                        z.writestr("data/settings.json", json.dumps(s, ensure_ascii=False, indent=2))
-                        continue
-                    arc = "prompts.json" if f.name == "prompts.json" and f.parent == self.app_dir else \
-                        "data/" + f.relative_to(self.data_dir).as_posix()
-                    z.write(f, arc)
-                z.writestr("backup_info.json", json.dumps({"created": time.time(), "reason": reason}, ensure_ascii=False))
+            n = 1
+            while target.exists():  # две копии в одну секунду не затирают друг друга
+                n += 1
+                name = f"Резервная копия {time.strftime('%Y-%m-%d %H-%M-%S')} ({n}).zip"
+                target = folder / name
+            tmp = folder / f".{name}.tmp"
+            try:
+                with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+                    for f in self._files():
+                        if f.name == "settings.json" and f.parent == self.data_dir:
+                            s = json.loads(f.read_text(encoding="utf-8"))
+                            if not cfg.get("include_key"):
+                                s = self.strip_secrets(s)
+                            else:  # пользователь сам попросил копию с ключом: на другом компьютере DPAPI не расшифруется
+                                import secretstore
+                                s = secretstore.unseal(s)
+                                s.pop("secrets_lost", None)
+                            z.writestr("data/settings.json", json.dumps(s, ensure_ascii=False, indent=2))
+                            continue
+                        arc = "prompts.json" if f.name == "prompts.json" and f.parent == self.app_dir else \
+                            "data/" + f.relative_to(self.data_dir).as_posix()
+                        z.write(f, arc)
+                    z.writestr("backup_info.json", json.dumps({"created": time.time(), "reason": reason, "format": 2}, ensure_ascii=False))
+                ok, why, _ = self.verify(tmp)
+                if not ok:
+                    raise OSError(f"Копия не прошла проверку: {why}")
+                import os
+                os.replace(tmp, target)  # готовая копия появляется целиком или не появляется вовсе
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
             self.set_cfg({"last_ts": time.time(), "last_hash": self.state_hash()})
             self.prune()
             return {"name": name, "path": str(target)}
@@ -146,6 +210,10 @@ class Backups:
                     or not m[2].endswith(".json"):
                 raise FileNotFoundError(item)
             data = z.read(item)
+        try:
+            json.loads(data)
+        except ValueError:
+            raise ValueError("Эта работа в копии повреждена, восстановить её нельзя. Текущая версия не тронута.")
         t = (self.data_dir / item[5:]).resolve()
         if self.data_dir.resolve() not in t.parents:
             raise FileNotFoundError(item)
@@ -162,33 +230,57 @@ class Backups:
                 with zipfile.ZipFile(f) as z:
                     reason = json.loads(z.read("backup_info.json")).get("reason", "")
                     n = sum(1 for i in z.namelist() if i.startswith("data/") and "/" in i[5:])
+                broken = False
             except Exception:  # noqa: BLE001
-                n = 0
-            out.append({"name": f.name, "size": f.stat().st_size, "time": f.stat().st_mtime, "reason": reason, "docs": n})
+                n, broken = 0, True
+            out.append({"name": f.name, "size": f.stat().st_size, "time": f.stat().st_mtime, "reason": reason, "docs": n, "broken": broken})
         return out
 
-    def restore(self, name, keep_key=""):
+    def plan(self, name):
+        """Что будет восстановлено: список работ и лаб в копии, дата, есть ли настройки. Ничего не меняет."""
         f = self._resolve(name)
-        self.make("перед восстановлением")
+        ok, why, n = self.verify(f)
+        info = {}
+        if ok:
+            with zipfile.ZipFile(f) as z:
+                info = json.loads(z.read("backup_info.json"))
+                names = z.namelist()
+        return {"ok": ok, "error": why, "docs": self.docs(name) if ok else [], "count": n, "created": info.get("created"),
+                "reason": info.get("reason", ""), "settings": ok and "data/settings.json" in names,
+                "prompts": ok and "prompts.json" in names}
+
+    def restore(self, name, keep_secrets=None):
+        """Полное восстановление. Сначала проверка всей копии, потом копия текущих данных, потом запись файлов
+        по одному атомарно. Файлы, которых нет в копии, не удаляются: восстановление возвращает, а не стирает."""
+        import storage
+        f = self._resolve(name)
+        ok, why, _ = self.verify(f)
+        if not ok:
+            raise ValueError(f"Копию нельзя восстановить: {why}. Текущие данные не тронуты.")
+        before = self.make("перед восстановлением")  # если что-то пойдёт не так, к текущему состоянию можно вернуться
         data_root = self.data_dir.resolve()
+        written = 0
         with zipfile.ZipFile(f) as z:
             for item in z.namelist():
                 if item == "backup_info.json" or item.endswith("/") or not self._safe_item(item):
                     continue
+                data = z.read(item)
                 if item == "prompts.json":
-                    (self.app_dir / "prompts.json").write_bytes(z.read(item))
+                    storage.atomic_write(self.app_dir / "prompts.json", data, keep_bak=False)
+                    written += 1
                 elif item.startswith("data/"):
                     t = (self.data_dir / item[5:]).resolve()
                     if data_root not in t.parents:
                         continue
-                    t.parent.mkdir(parents=True, exist_ok=True)
-                    data = z.read(item)
-                    if item == "data/settings.json" and keep_key:
+                    if item == "data/settings.json" and keep_secrets:
                         s = json.loads(data)
-                        if not s.get("api_key"):
-                            s["api_key"] = keep_key
+                        for k, v in keep_secrets.items():  # ключей в копии нет: оставляем текущие
+                            if v and not s.get(k):
+                                s[k] = v
                         data = json.dumps(s, ensure_ascii=False, indent=2).encode("utf-8")
-                    t.write_bytes(data)
+                    storage.atomic_write(t, data, keep_bak=False)
+                    written += 1
+        return {"files": written, "safety_copy": before["name"]}
 
     def loop(self):
         """Фоновая проверка: раз в минуту, копия делается только если данные менялись."""

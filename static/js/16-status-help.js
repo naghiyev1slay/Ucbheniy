@@ -178,9 +178,9 @@ function decorateHelp(root) {
 // одна всплывающая подсказка на всё приложение: не обрезается краями карточек
 const TIP = document.createElement('div'); TIP.className = 'tipbox'; document.body.appendChild(TIP);
 let tipTimer = null, tipFor = null;
-function showTip(el, text) {
-  if (document.documentElement.dataset.notips === '1') return;  // подсказки скрыты в «Персонализации»
-  TIP.textContent = text; TIP.classList.add('on');
+function showTip(el, text, side) {
+  if (document.documentElement.dataset.notips === '1' && !side) return;  // подсказки скрыты в «Персонализации»
+  TIP.textContent = text; TIP.classList.add('on'); TIP.classList.toggle('side-tip', !!side);
   const r = el.getBoundingClientRect(), z = parseFloat(document.documentElement.dataset.zoom) || 1;
   const vw = innerWidth / z, vh = innerHeight / z;
   const tw = TIP.offsetWidth, th = TIP.offsetHeight;
@@ -189,17 +189,21 @@ function showTip(el, text) {
   if (top < 8) { top = ry + rh + 10; below = true; }
   if (top + th > vh - 8) top = Math.max(8, vh - th - 8);
   let left = rx + rw / 2 - tw / 2;
+  if (side) { left = rx + rw + 10; top = Math.max(8, Math.min(ry + rh / 2 - th / 2, vh - th - 8)); below = false; }
   left = Math.max(8, Math.min(left, vw - tw - 8));
   TIP.style.left = left + 'px'; TIP.style.top = top + 'px'; TIP.dataset.below = below ? '1' : '';
 }
 function hideTip() { clearTimeout(tipTimer); tipFor = null; TIP.classList.remove('on'); }
 document.addEventListener('mouseover', e => {
-  const h = e.target.closest('.help[data-tip], [data-btip]');
+  let h = e.target.closest('.help[data-tip], [data-btip], [data-ntip]');
+  // подписи боковой панели нужны, только когда она свёрнута до значков (и у кнопок внизу панели всегда)
+  if (h && h.dataset.ntip && !h.dataset.btip && !h.dataset.tip && !(h.closest('.side-bottom') || (h.closest('.side') && sideMini()))) h = null;
   if (h === tipFor) return;
   hideTip(); if (!h) return;
   tipFor = h;
-  const text = h.dataset.tip || h.dataset.btip;
-  tipTimer = setTimeout(() => showTip(h, text), h.dataset.btip ? 650 : 120);
+  const nt = h.dataset.ntip && !h.dataset.btip && !h.dataset.tip;
+  const text = h.dataset.tip || h.dataset.btip || h.dataset.ntip;
+  tipTimer = setTimeout(() => showTip(h, text, nt && h.closest('.side') ? 'right' : ''), nt ? 90 : h.dataset.btip ? 650 : 120);
 });
 document.addEventListener('mousedown', hideTip, true);
 document.addEventListener('scroll', hideTip, true);

@@ -6,6 +6,12 @@
 def docx_to_pdf(src: Path) -> Path:
     dst = src.with_suffix(".pdf")
     word_err = ""
+    try:  # старый PDF рядом нельзя выдать за новый, если конвертация не удалась
+        dst.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise HTTPException(409, f"Файл {dst.name} открыт в другой программе: закрой его и попробуй снова.")
     if sys.platform.startswith("win"):
         try:
             import pythoncom
@@ -39,7 +45,10 @@ def docx_to_pdf(src: Path) -> Path:
     if soffice:
         conv = lambda: subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", str(src.parent), str(src)],  # noqa: E731
                                       capture_output=True, timeout=180)
-        conv()
+        try:
+            conv()
+        except subprocess.TimeoutExpired:
+            raise HTTPException(504, "LibreOffice не успел сделать PDF за 3 минуты. Закрой другие окна LibreOffice и попробуй ещё раз.")
         if dst.exists():
             # LibreOffice не пересчитывает поле содержания: берём настоящие номера страниц из PDF и собираем ещё раз (DOC-01)
             try:
@@ -243,7 +252,7 @@ async def update_app(file: UploadFile = File(...)):
                     compile((stage / rel).read_text(encoding="utf-8"), rel, "exec")
                 except SyntaxError as e:
                     raise HTTPException(400, f"В обновлении ошибка в {rel}, строка {e.lineno}: обновление не установлено")
-        BACKUPS.make("перед обновлением")
+        await run_in_threadpool(BACKUPS.make, "перед обновлением")
         old_req = deps_fingerprint()
         rollback = APP_DIR / ".update_rollback"
         shutil.rmtree(rollback, ignore_errors=True)

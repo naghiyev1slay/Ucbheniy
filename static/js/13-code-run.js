@@ -120,7 +120,7 @@ async function runLab(fix) {
     if (fix && !stdin.trim()) { stdin = await genTestInput(L.id); $('#run-in').value = stdin; }
     let r = await runLabOnce(L.id, stdin);
     if (fix && r.needs_input) { stdin = await genTestInput(L.id); $('#run-in').value = stdin; r = await runLabOnce(L.id, stdin); }
-    for (let a = 0; fix && !r.ok && !r.needs_input && !r.missing_module && !r.gui && a < 2; a++) {  // нет библиотеки: код не трогаем
+    for (let a = 0; fix && !r.ok && !r.needs_input && !r.missing_module && !r.gui && a < 3; a++) {  // нет библиотеки: код не трогаем
       b.innerHTML = `<span class="spin"></span>Исправляю код (${a + 1})...`;
       snap('lab', L.id, 'files', L.files, 'до исправления по ошибке запуска');
       const what = r.compile_error ? `Программа не компилируется:\n${r.stderr}\nИсправь ошибки компиляции.` : `При запуске с вводом:\n${stdin}\nпрограмма упала с ошибкой:\n${r.stderr}\nИсправь причину ошибки.`;
@@ -222,7 +222,7 @@ async function traceModal(kind, id, stdin) {
 async function testsModal(kind, id) {
   const bg = document.createElement('div'); bg.className = 'modal-bg';
   bg.innerHTML = `<div class="modal" style="width:min(980px,96vw);max-height:calc(var(--vh)*90);overflow:auto"><div class="row"><h2>${ic('check2')} Таблица тестирования</h2><span class="spacer"></span><button class="btn ghost sm" data-close>${ic('x', 16)}</button></div>
-    <p class="small muted">Claude придумает 5-8 тест-кейсов по заданию и коду (обычные, граничные, ошибочные), приложение прогонит программу на каждом и сравнит ответ с ожидаемым. Фактические результаты настоящие.</p>
+    <p class="small muted">Claude придумает 5-8 тестов, приложение прогонит программу на каждом и сравнит ответы.</p>
     <div id="ts-out"><span class="spin"></span> Придумываю тесты и запускаю...</div></div>`;
   document.body.appendChild(bg);
   bg.addEventListener('click', e => { if (e.target === bg || e.target.closest('[data-close]')) bg.remove(); });

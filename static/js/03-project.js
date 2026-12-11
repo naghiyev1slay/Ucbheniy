@@ -4,7 +4,7 @@
 let saveTimer = null;
 function setSaved(state) {
   const el = $('#saved'); if (!el) return;
-  el.innerHTML = state === 'saving' ? '<span class="spin" style="border-color:#ccd;border-top-color:var(--accent)"></span>Сохраняю' :
+  el.innerHTML = state === 'saving' ? '<span class="spin dark"></span>Сохраняю' :
     state === 'err' ? '<span style="color:var(--err)">Не сохранено</span>' : ic('check', 15) + 'Сохранено';
 }
 function scheduleSave() { setSaved('saving'); clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 600); }
@@ -41,7 +41,27 @@ async function saveNow() {
 const reparse = debounce(async () => { await parsePlan(); if (S.tab === 'plan') renderPlanPreview(); updateSteps(); }, 400);
 async function parsePlan() { S.parsed = await api.post('/api/parse', { plan: S.P.plan, pages: S.P.pages }); }
 const leaves = () => S.parsed.items.filter(i => i.leaf);
-const doneCount = () => leaves().filter(i => (S.P.sections[i.heading] || '').trim()).length;
+// статусы разделов словами: счётчик «Готово N из M» считает только «Готов»
+const SEC_ST = { ready: ['Готов', 'ok'], short: ['Короткий', 'warn'], cut: ['Оборван', 'err'], wait: ['Ждёт данных', 'warn'], skip: ['Пропущен', 'muted'], empty: ['', ''] };
+const END_OK = /[.!?…»)\]"':;]\s*$/;
+function endsComplete(t) {
+  t = (t || '').trimEnd(); if (!t) return true;
+  const last = t.split('\n').pop().trim();
+  if (t.endsWith('```') || /^(\||#|-|\*|•|\[|\d+[.)]\s)/.test(last)) return END_OK.test(last) || /^(\||#|\[)/.test(last) || last.length < 120;
+  return END_OK.test(t);
+}
+function secStatus(h) {
+  const t = S.P.sections[h] || '', it = leaves().find(i => i.heading === h) || {};
+  const need = ((S.P.passport || {}).need || []).filter(f => f.section === h && !String(f.value || '').trim());
+  if (!t.trim()) return S.skip.has(h) ? 'skip' : need.length ? 'wait' : 'empty';
+  if (t.includes(PARTIAL_MARK) || /\[\[ОБРЕЗАНО/.test(t)) return 'cut';
+  if (/\[нужны твои данные/i.test(t) || need.length) return 'wait';
+  if (!['sources', 'keywords', 'defs', 'appendix'].includes(it.kind) && !endsComplete(t)) return 'cut';
+  const target = (S.parsed.alloc || {})[h] || 0;
+  if (target >= 100 && words(t) < target * 0.7) return 'short';
+  return 'ready';
+}
+const doneCount = () => leaves().filter(i => secStatus(i.heading) === 'ready').length;
 
 async function openProject(id, tab) {
   if (S.bg && S.bg.kind === 'p' && S.bg.doc.id === id && S.P !== S.bg.doc) { await saveNow(); S.P = S.bg.doc; S.Psnap = S.bg.snap; S.cur = S.running || S.cur; }
@@ -162,12 +182,11 @@ function tabText() {
     <div class="card toc">
       <div id="prog"></div>
       <div class="row" style="margin-top:12px" id="all-box"></div>
-      <label class="switch small" style="margin-top:12px"><input type="checkbox" id="style-after" ${S.styleAfter ? 'checked' : ''}><i></i>Стилизовать после написания</label>
+      <div id="passport-line"></div>
       <div class="toc-list" id="toc"></div>
     </div>
     <div class="card editor" id="editor"></div></div>`;
-  $('#style-after').onchange = e => { S.styleAfter = e.target.checked; localStorage.setItem('styleAfter', S.styleAfter ? '1' : '0'); };
-  renderToc(); renderEditor();
+  renderToc(); renderEditor(); drawPassport();
 }
 function renderProgress() {
   const el = $('#prog'); if (!el) return;
@@ -195,12 +214,12 @@ function renderToc() {
   const el = $('#toc'); if (!el) return;
   el.innerHTML = S.parsed.items.map(i => {
     if (!i.leaf) return `<div class="ti grp">${esc(i.heading)}</div>`;
-    const done = (S.P.sections[i.heading] || '').trim();
+    const done = (S.P.sections[i.heading] || '').trim(), st = secStatus(i.heading);
     const run = S.running === i.heading, skip = S.skip.has(i.heading), fail = S.failed.has(i.heading);
-    const tag = run ? 'пишу…' : done ? fmt(words(done)) : skip ? 'пропуск' : fail ? 'ошибка' : S.busy === 'all' ? 'в очереди' : '';
+    const tag = run ? 'пишу…' : fail ? 'ошибка' : st === 'ready' ? fmt(words(done)) : st !== 'empty' ? SEC_ST[st][0] : S.busy === 'all' ? 'в очереди' : '';
     return `<div class="ti ${i.level > 1 ? 'child' : ''} ${S.cur === i.heading ? 'on' : ''}" data-h="${esc(i.heading)}" style="${skip ? 'opacity:.55;text-decoration:line-through' : ''}">
-      <span class="st ${run ? 'run' : done ? 'done' : ''}" style="${fail ? 'background:var(--err)' : ''}"></span><span>${esc(i.heading)}</span>
-      <span class="w">${tag}</span></div>`;
+      <span class="st ${run ? 'run' : st === 'ready' ? 'done' : st !== 'empty' ? 'st-' + SEC_ST[st][1] : ''}" style="${fail ? 'background:var(--err)' : ''}"></span><span>${esc(i.heading)}</span>
+      <span class="w ${st !== 'ready' && st !== 'empty' ? 'w-' + SEC_ST[st][1] : ''}">${tag}</span></div>`;
   }).join('');
   el.onclick = e => {
     const t = e.target.closest('[data-h]');
@@ -291,12 +310,12 @@ function updateEdStats() {
   const dashes = it && ['sources', 'defs'].includes(it.kind) ? 0 : (t.match(/[—–]/g) || []).length;
   el.innerHTML = `<span class="badge ${target && n >= target * 0.85 ? 'ok' : ''}">${fmt(n)}${target ? ' / ' + fmt(target) : ''} слов</span>
     ${dashes ? `<span class="badge warn">тире: ${dashes}</span>` : ''}
-    ${S.running === S.cur ? '<span class="badge accent"><span class="spin" style="width:11px;height:11px;border-color:#c9ccf7;border-top-color:var(--accent)"></span>пишу...</span>' : ''}`;
+    ${S.running === S.cur ? '<span class="badge accent"><span class="spin dark" style="width:11px;height:11px"></span>пишу...</span>' : ''}`;
 }
 function updateTocItem(h) {
   const el = $(`#toc [data-h="${CSS.escape(h)}"]`); if (!el) return;
   const t = (S.P.sections[h] || '').trim();
-  $('.st', el).className = 'st ' + (S.running === h ? 'run' : t ? 'done' : '');
+  { const st0 = secStatus(h); $('.st', el).className = 'st ' + (S.running === h ? 'run' : st0 === 'ready' ? 'done' : st0 !== 'empty' ? 'st-' + SEC_ST[st0][1] : ''); }
   $('.w', el).textContent = S.running === h ? 'пишу…' : t ? fmt(words(t)) : '';
 }
 async function writeSection(h, fromAll = false, P = S.P, kindOf = it_kind) {
@@ -309,7 +328,7 @@ async function writeSection(h, fromAll = false, P = S.P, kindOf = it_kind) {
   try {
     const real = kindOf(h) === 'sources' && P.options && P.options.real_sources && S.settings && S.settings.api_format !== 'openai';
     const txt = await streamPost(real ? '/api/stream/sources_search' : '/api/stream/section',
-      { project_id: P.id, heading: h, wishes: P.section_wishes[h] || '', style_after: S.styleAfter },
+      { project_id: P.id, heading: h, wishes: P.section_wishes[h] || '', style_after: ((S.settings || {}).quality || {}).style_after !== false },
       t => {
         if (S.cur === h && S.P === P && $('#ed-body')) { const b = $('#ed-body'); const atEnd = b.scrollTop + b.clientHeight >= b.scrollHeight - 40; b.value = t; if (atEnd) b.scrollTop = b.scrollHeight; updateEdStats(); }
         partialSave(P.id, h, t);  // окно закроют посреди генерации, а оплаченный текст останется
@@ -353,10 +372,16 @@ const partialSave = (() => {
   return f;
 })();
 function nextPending() {
-  return S.parsed.order.find(h => isUnfinished(S.P.sections[h]) && !S.skip.has(h) && !S.failed.has(h));
+  // «Ждёт данных» не пишем, пока пользователь не заполнит форму «Нужно от тебя»; оборванные переписываем
+  S.recut = S.recut || new Set();  // оборванный раздел переписываем один раз, без бесконечного круга
+  const h = S.parsed.order.find(h => (isUnfinished(S.P.sections[h]) || (secStatus(h) === 'cut' && !S.recut.has(h))) && secStatus(h) !== 'wait' && !S.skip.has(h) && !S.failed.has(h));
+  if (h && secStatus(h) === 'cut') S.recut.add(h);
+  return h;
 }
 async function writeAll() {
   if (S.busy) return;
+  if (!(await profileGate(S.P.work_type === 'Научная статья' ? 'article' : 'project'))) return;
+  if (!(S.P.passport || {}).at && !(await ensurePassport())) return;
   S.busy = 'all'; S.stopAll = false; S.stopAfter = false; S.failed = new Set();
   S.follow = S.follow !== false;
   renderProgress(); if ($('#editor')) renderEditor();
@@ -382,6 +407,11 @@ async function writeAll() {
   if (finished) { toast(`«${P.topic}»: работа написана целиком. Проверь разделы и переходи к оформлению.`, 'ok', 6000); notifyDone('Работа написана', `«${P.topic}»: все разделы готовы`, true); }
   else if (S.stopAll || S.stopAfter) toast(`Остановлено. Написано разделов: ${n}`, '');
   else if (S.failed.size) toast(`Готово, но ${S.failed.size} ${plural(S.failed.size, 'раздел', 'раздела', 'разделов')} не удалось написать. Нажми «Дописать остальное».`, 'warn', 7000);
+  if (here() && (finished || !S.stopAll)) {
+    const need = ((P.passport || {}).need || []).filter(f => !String(f.value || '').trim());
+    if (need.length) setTimeout(() => passportModal(true), 600);  // одна форма «Нужно от тебя» вместо вопросов по разделам
+    else if (typeof autoQuality === 'function') autoQuality('project', P.id);  // прогон «Качества» сразу после генерации
+  }
 }
 async function styleSection(h) {
   const P = S.P, src = P.sections[h] || '';

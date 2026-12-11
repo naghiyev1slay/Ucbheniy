@@ -5,11 +5,16 @@ import json
 import math
 import re
 import time
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
+import askills
+import consistency
+import grammar
+import plagiat
 import prompts
 import quality
 import preflight
+import qcheck
 import storage
 import textutils as tu
 from docx_export import is_listing_appendix
@@ -700,3 +705,418 @@ def proofread_apply(body: dict):
             n += 1
     (S.save_project if kind == "project" else S.save_lab)(obj)
     return {"applied": n}
+
+
+
+# ---------- раздел «Качество»: один прогон, одна карточка, исправления по кнопке ----------
+def _q_project(p):
+    items = tu.parse_plan(p.get("plan", ""))
+    todo = tu.writable(items)
+    alloc = tu.allocate_words(todo, S.safe_pages(p["pages"]) * S.CHARS_PER_PAGE)
+    texts = [(i["heading"], p["sections"].get(i["heading"], "")) for i in todo]
+    ctx = {"leftovers": S.leftovers(p, texts), "src_check": S.src_check_summary(p)}
+    if items:
+        try:
+            data = S.render_work(p, items)
+            issues, _, _ = S.docx_tools.check_docx(data, S.load_settings()["format"])
+            ctx["format_err"] = [i["title"] for i in issues if i.get("sev") == "err"][:6]
+            ctx["format_warn"] = [i["title"] for i in issues if i.get("sev") == "warn"][:4]
+        except Exception as e:  # noqa: BLE001
+            ctx["format_err"] = [f"Word не собрался: {e}"]
+    ctx["checklist_fail"] = [c["text"] for c in p.get("checklist") or [] if c.get("status") == "fail"][:8]
+    if p.get("files"):
+        run = p.get("last_run") or {}
+        ctx["code"] = ["Программа ни разу не запускалась в приложении"] if not run else (["Последний запуск закончился ошибкой"] if not run.get("ok") else [])
+    probs = qcheck.project_checks(p, items, alloc, ctx)
+    body = [(h, t) for h, t in texts if not re.search(r"ИСТОЧНИК|ЛИТЕРАТУР", h, re.I)]
+    probs += plagiat.self_checks(body)
+    probs += plagiat.analysis_checks(body)
+    probs += grammar.check(body, lambda h: f"#/p/{p['id']}/text")
+    cmap, cprobs = consistency.build(p, items)
+    p["_cmap"] = cmap
+    # запоминаем цель без смены «updated»: если её поменяют, следующая проверка скажет проверить задачи и заключение
+    if cmap.get("goal") and (p.get("consistency_seen") or {}).get("goal") != cmap["goal"]:
+        try:
+            with S.storage.LOCK:
+                cur = S.storage.read_json(S.ppath(p["id"]))
+                cur["consistency_seen"] = {"goal": cmap["goal"], "at": time.time()}
+                S.storage.write_json(S.ppath(p["id"]), cur)
+        except Exception:  # noqa: BLE001
+            pass
+    return probs + cprobs
+
+
+def _q_plagiat(p, target):
+    R = p.get("plagiat") or {}
+    if R.get("originality") is None:
+        return [], {"checked": False, "target": target}
+    orig = R["originality"]
+    marks = sum(len(v) for v in (R.get("marks") or {}).values())
+    cnt = R.get("counts") or plagiat.counts(R.get("classes") or plagiat.classify_marks(R.get("marks"), {
+        i["heading"]: p["sections"].get(i["heading"], "") for i in tu.writable(tu.parse_plan(p.get("plan", "")))}))
+    info = {"checked": True, "value": orig, "target": target, "marks": marks, "source": R.get("file", ""), "counts": cnt,
+            "names": plagiat.CLASSES}
+    out = []
+    href = f"#/p/{p['id']}/check"
+    legal = sum(cnt.get(k, 0) for k in ("quote", "term", "biblio", "boilerplate"))
+    if orig < target:
+        out.append(qcheck.P(qcheck.G_PLAG, "crit" if cnt.get("borrow") else "warn", f"Оригинальность {orig}% при требовании {target}%",
+                            frag=f"Отмечено абзацев: {marks}, из них законных совпадений (цитаты, термины, библиография): {legal}",
+                            fix={"kind": "plagiat"} if cnt.get("borrow") else None, href=href, cat="originality",
+                            action=f"Переработает только вероятные заимствования ({cnt.get('borrow', 0)}), сохранив ссылки. Процент после этого не гарантирован: проверь отчёт заново."))
+    if cnt.get("manual"):
+        out.append(qcheck.P(qcheck.G_PLAG, "warn", f"Совпадения, которые нужно оценить самому: {cnt['manual']}", frag="цитаты без ссылки и короткие фрагменты",
+                            href=href, cat="originality", status="needs_user", action="Добавь ссылку на источник или реши, нужна ли правка."))
+    return out, info
+
+
+def _q_coverage(kind, obj, pinfo, deep, stale):
+    """2.3.4: что действительно проверено. Категория без проверки показывается как «не проверено», а не как «ошибок нет».
+    checked: проверка прошла; partial: только часть правил или примерная оценка; stale: модельный разбор старше текста;
+    not_checked: проверки не было; na: к этой работе не относится."""
+    deep_st = ("stale" if stale else "checked") if deep or (obj.get("quality_run") or {}).get("deep_at") else "not_checked"
+    has_code = bool(obj.get("files"))
+    if kind == "project":
+        cl = obj.get("checklist") or []
+        cov = {"structure": "checked", "goals": "checked", "content": "checked", "sources": "checked", "figures": "checked",
+               "formatting": "checked", "export": "checked",
+               "assignment": ("checked" if all(c.get("status") in ("ok", "fail", "na") for c in cl) else "partial") if cl else "not_checked",
+               "code": ("checked" if obj.get("last_run") else "not_checked") if has_code else "na",
+               "logic": "partial" if deep_st == "not_checked" else deep_st,  # локально только связи цель-задачи-выводы
+               "facts": deep_st, "methodology": deep_st,
+               "originality": "checked" if (pinfo or {}).get("checked") else "partial",
+               "grammar": "partial"}  # правила без словаря: орфография по словарю не проверяется  # без отчёта: только повторы и цитаты по тексту
+    elif kind == "lab":
+        cov = {k: "na" for k in qcheck.CATS}
+        cov.update({"structure": "checked", "content": "checked", "formatting": "checked", "figures": "checked",
+                    "code": "checked" if obj.get("last_run") else "not_checked", "facts": deep_st, "logic": deep_st, "grammar": "partial",
+                    "assignment": "partial"})
+    else:
+        cov = {k: "na" for k in qcheck.CATS}
+        cov.update({"structure": "checked", "content": "checked", "figures": "checked", "formatting": "checked"})
+    return cov
+
+
+def _q_lab_code_level(lab):
+    """Уровень кода по курсу: первому курсу не нужны sealed, internal, Nullable, LangVersion."""
+    lvl = S.code_level_for(lab) if hasattr(S, "code_level_for") else 0
+    if lvl != 1:
+        return []
+    found = set()
+    for f in lab.get("files") or []:
+        c = f.get("content") or ""
+        for w in ("sealed", "internal", "<Nullable>", "<LangVersion>", "record ", "init;"):
+            if w in c:
+                found.add(w.strip("<>; "))
+    return [f"Для первого курса лишнее в коде: {', '.join(sorted(found))}"] if found else []
+
+
+@router.get("/api/q/{kind}/{did}")
+def quality_run(kind: str, did: str):
+    """Все локальные проверки одним прогоном. Модельные (связи и взгляд преподавателя) приходят из кэша прогона."""
+    qs = S.load_settings().get("quality") or {}
+    if kind == "project":
+        obj = S.load_project(did)
+        probs = _q_project(obj)
+        target = 85 if obj.get("work_type") == prompts.ARTICLE else int(qs.get("plagiat_target", 80) or 80)
+        pl, pinfo = _q_plagiat(obj, target)
+        probs += pl
+    elif kind == "lab":
+        obj = S.load_lab(did)
+        kit = S.lab_kit(did)["items"]
+        probs = qcheck.lab_checks(obj, {"kit": kit, "code_level": _q_lab_code_level(obj)})
+        probs += grammar.check([("Отчёт", obj.get("report") or "")], lambda h: f"#/lab/{did}/report")
+        pinfo = None
+    elif kind == "deck":
+        obj = S.load_deck(did)
+        probs = qcheck.deck_checks(obj.get("slides") or [], obj.get("slides_title") is False)
+        lay = (obj.get("quality_run") or {}).get("layout") or []
+        probs += [qcheck.P(qcheck.G_TEACH, "warn", x["title"], x.get("where", "")) for x in lay]
+        pinfo = None
+    else:
+        raise HTTPException(400, "Неизвестный тип")
+    deep = (obj.get("quality_run") or {}).get("deep") or []
+    stale = (obj.get("quality_run") or {}).get("deep_at", 0) < (obj.get("updated") or 0) - 5
+    out = qcheck.summarize(probs + deep)
+    out.update({"title": _title(kind, obj), "plagiat": pinfo, "deep_at": (obj.get("quality_run") or {}).get("deep_at", 0),
+                "deep_stale": bool(deep) and stale, "settings": qs, "cat_names": qcheck.CATS, "sev_names": qcheck.SEV_NAMES,
+                "map": obj.get("_cmap") if kind == "project" else None,
+                "run_status": qcheck.run_status(obj) if kind in ("lab", "project") else None,
+                "improve": (obj.get("quality_run") or {}).get("improve"),
+                "coverage": _q_coverage(kind, obj, pinfo, deep, stale)})
+    return out
+
+
+DEEP_SCHEMA = {"type": "object", "additionalProperties": False, "properties": {"items": {"type": "array", "items": {
+    "type": "object", "additionalProperties": False,
+    "properties": {"group": {"type": "string", "enum": ["facts", "teacher"]}, "sev": {"type": "string", "enum": ["crit", "warn"]},
+                   "severity": {"type": "string", "enum": ["critical", "high", "medium", "low", "info"]},
+                   "category": {"type": "string", "enum": list(qcheck.CATS)},
+                   "section": {"type": "string"}, "title": {"type": "string"}, "quote": {"type": "string"}, "why": {"type": "string"},
+                   "fix": {"type": "string"}},
+    "required": ["group", "sev", "severity", "category", "section", "title", "quote", "why", "fix"]}}}, "required": ["items"]}
+
+
+@router.post("/api/q/{kind}/{did}/deep")
+def quality_deep(kind: str, did: str):
+    """Модельный проход: противоречия между разделами и с паспортом, факты (авторы, годы, версии), и
+    финальное чтение глазами придирчивого преподавателя. Один запрос, ответ списком замечаний с цитатами."""
+    if kind == "project":
+        obj = S.load_project(did)
+        items = tu.writable(tu.parse_plan(obj.get("plan", "")))
+        parts = [f"### {i['heading']}\n{obj['sections'].get(i['heading'], '')[:9000]}" for i in items if (obj["sections"].get(i["heading"]) or "").strip()]
+        what = f"{obj['work_type']} на тему «{obj['topic']}»"
+        doc = ("project", did, _title("project", obj))
+        heads = [i["heading"] for i in items]
+    elif kind == "lab":
+        obj = S.load_lab(did)
+        code = S.prompts.files_block(obj.get("files") or [])[:30000]
+        parts = [f"### Задание\n{(obj.get('task') or '')[:6000]}", f"### Код\n{code}", f"### Отчёт\n{(obj.get('report') or '')[:20000]}"]
+        what = f"лабораторная работа «{S.lab_name(obj)}»"
+        doc = ("lab", did, S.lab_name(obj))
+        heads = ["Задание", "Код", "Отчёт"]
+    else:
+        raise HTTPException(400, "Для презентаций глубокая проверка не нужна")
+    body = "\n\n".join(parts)[:150000]
+    if not body.strip():
+        raise HTTPException(400, "Проверять пока нечего")
+    pb = prompts.passport_block(obj) if kind == "project" else ""
+    prompt = (f"Проверь {what}.\n{pb}\n\nТекст:\n{body}\n\n"
+              "Найди только настоящие проблемы, без придирок к стилю:\n"
+              "group=facts: противоречия между разделами (разный стек, разные имена функций, разное число моделей или сущностей), "
+              "противоречия с паспортом, выдуманные или сомнительные авторы, годы, версии библиотек, цифры без источника, "
+              "ссылки [n] не по смыслу, ссылки на несуществующие таблицы, рисунки, приложения.\n"
+              "group=teacher: что придирчивый преподаватель отметит при сдаче: неясная цель, выводы не следуют из работы, "
+              "теория не связана с практикой, вода, жанр не тот, код не соответствует заданию.\n"
+              "sev=crit, если с этим работу не примут; иначе warn. severity: critical (блокирует сдачу), high (существенно), medium, low. "
+              "category: " + ", ".join(f"{k} ({v})" for k, v in qcheck.CATS.items()) + ". section: точное название раздела из списка: "
+              + "; ".join(heads[:60]) + ". quote: короткая цитата из текста (до 15 слов), это доказательство. why: почему это проблема, "
+              "одним предложением. fix: что именно поправить, одним предложением. Не выдумывай проблем: если не уверен, не пиши. "
+              "Не ставь высокую тяжесть за стиль. Не больше 15 замечаний. Если всё хорошо, верни пустой список.\n\n"
+              + askills.review_block("lab" if kind == "lab" else askills.kind_of(obj), {"has_code": bool(obj.get("files"))}, doc=did))
+    llm = S.make_llm(doc=doc, task="review")
+    try:
+        r = llm.complete_json("Ты придирчивый преподаватель и научный руководитель. Отвечаешь строго JSON.", prompt, DEEP_SCHEMA, 6000) or {}
+    except (ValueError, KeyError) as e:
+        raise HTTPException(502, f"Проверка моделью не прошла: ответ не по формату ({e})")
+    href = f"#/p/{did}/text" if kind == "project" else f"#/lab/{did}"
+    deep = []
+    for x in (r.get("items") or [])[:15]:
+        sec = x.get("section", "")
+        if sec not in heads:
+            sec = next((h for h in heads if sec and sec.lower() in h.lower()), "")
+        g = qcheck.G_FACTS if x.get("group") == "facts" else qcheck.G_TEACH
+        deep.append(qcheck.P(g, x.get("sev", "warn"), x.get("title", "")[:200], sec, x.get("quote", ""),
+                             fix={"kind": "remark", "section": sec, "remark": x.get("fix", "")} if sec and kind == "project" else None, href=href,
+                             cat=x.get("category"), severity=x.get("severity"), why=x.get("why", "")[:300],
+                             action=(f"{x.get('fix', '')} " + ("Модель исправит только этот раздел." if sec and kind == "project" else "")).strip()))
+    obj = S.load_project(did) if kind == "project" else S.load_lab(did)
+    obj.setdefault("quality_run", {})
+    obj["quality_run"]["deep"] = deep
+    obj["quality_run"]["deep_at"] = time.time() + 10
+    (S.save_project if kind == "project" else S.save_lab)(obj)
+    return {"items": deep}
+
+
+@router.post("/api/q/{kind}/{did}/fix")
+def quality_fix(kind: str, did: str, body: dict):
+    """Исправление одной находки. Локальные правки сразу, правка по замечанию через модель (только нужный раздел).
+    Всё, что меняет текст, сначала уходит в историю версий."""
+    fx = body.get("fix") or {}
+    k = fx.get("kind")
+    prof = S.load_settings()["profile"]
+    if kind == "lab":
+        lab = S.load_lab(did)
+        if k == "clean":
+            t, n = preflight.clean(lab.get("report") or "", prof)
+            if n:
+                S.HIST.add("lab", did, "report", lab["report"], "до чистки текста")
+                lab["report"] = t
+            files, defense = __import__("labkit").defense_notes(lab.get("files") or [])
+            lab["files"] = files
+            S.save_lab(lab)
+            return {"ok": True, "changed": n}
+        if k == "code_level":
+            n = 0
+            for f in lab.get("files") or []:
+                c = f.get("content") or ""
+                new = re.sub(r"\b(?:sealed|internal)\s+(?=(?:static\s+)?(?:partial\s+)?(?:class|record|struct))", "", c)
+                new = re.sub(r"\s*<(Nullable|LangVersion)>[^<]*</\1>", "", new)
+                if new != c:
+                    f["content"] = new
+                    n += 1
+            S.save_lab(lab)
+            return {"ok": True, "changed": n}
+        raise HTTPException(400, "Это исправляется на странице лабы")
+    if kind != "project":
+        raise HTTPException(400, "Это исправляется на странице работы")
+    p = S.load_project(did)
+    items = tu.parse_plan(p.get("plan", ""))
+    todo = tu.writable(items)
+    src_h = next((i["heading"] for i in items if i["kind"] == "sources"), None)
+    if k == "clean":
+        n = 0
+        for i in todo:
+            h = i["heading"]
+            t = p["sections"].get(h, "") or ""
+            new, c = preflight.clean(t, prof)
+            if c:
+                S.HIST.add("project", did, "sections:" + h, t, "до чистки текста")
+                p["sections"][h] = new
+                n += c
+        S.save_project(p)
+        return {"ok": True, "changed": n}
+    if k == "access_dates" and src_h:
+        t = p["sections"].get(src_h, "")
+        S.HIST.add("project", did, "sections:" + src_h, t, "до обновления дат обращения")
+        p["sections"][src_h] = qcheck.fix_access_dates(t)
+        S.save_project(p)
+        return {"ok": True, "changed": 1}
+    if k in ("renumber", "drop_uncited") and src_h:
+        texts = [(i["heading"], p["sections"].get(i["heading"], "")) for i in todo if i["heading"] != src_h]
+        src = p["sections"].get(src_h, "")
+        new_texts, new_src = (quality.renumber(texts, src) if k == "renumber" else qcheck.drop_uncited(texts, src))
+        S.HIST.add("project", did, "sections:" + src_h, src, "до перенумерации источников")
+        for h, t in new_texts:
+            p["sections"][h] = t
+        p["sections"][src_h] = new_src
+        S.save_project(p)
+        return {"ok": True, "changed": 1}
+    if k == "remark":
+        h = fx.get("section")
+        t = p["sections"].get(h, "") if h else ""
+        if not t.strip():
+            raise HTTPException(400, "Раздел пуст")
+        llm = S.make_llm(doc=("project", did, _title("project", p)), task="text")
+        sb = prompts.skills_block(p, "fix", heading=h)
+        prompt = (f"Раздел «{h}». Исправь в нём ровно это замечание: {fx.get('remark')}\n"
+                  "Остальной текст не меняй: ни стиль, ни порядок абзацев, ни ссылки [n], ни заглушки [Рисунок N...]. "
+                  "Не добавляй фактов, цифр и результатов, которых нет в работе: если для исправления нужны данные, поставь [нужны твои данные: ...]. "
+                  + (sb + "\n" if sb else "") + "Верни раздел целиком, без пояснений.\n<<<\n" + t + "\n>>>")
+        new = llm.complete(prompts.build_system(S.eco_p(p), include_plan=True), prompt, max(4000, int(len(t) / 2.2)))
+        new = new.strip().strip("<>").strip()
+        if len(new) < len(t) * 0.5:
+            raise HTTPException(500, "Модель вернула слишком короткий текст, раздел не тронут")
+        S.HIST.add("project", did, "sections:" + h, t, "до правки по замечанию «Качества»")
+        p = S.load_project(did)
+        p["sections"][h] = new
+        qr = p.setdefault("quality_run", {})
+        qr["deep"] = [x for x in qr.get("deep") or [] if not ((x.get("fix") or {}).get("remark") == fx.get("remark"))]
+        S.save_project(p)
+        return {"ok": True, "changed": 1, "section": h}
+    raise HTTPException(400, "Это исправляется кнопкой на странице работы")
+
+
+# ---------- 2.3.2: цикл адресного улучшения ----------
+IMPROVE_MAX_ITER = 3
+IMPROVE_MAX_REMARKS = 3   # сколько разделов модель правит за один запуск: дальше решает пользователь
+
+
+@router.post("/api/q/{kind}/{did}/improve")
+def quality_improve(kind: str, did: str, body: dict = None):
+    """Проверка → исправление пакетом → перепроверка, до трёх итераций. Безопасные локальные правки делаются сами,
+    правки моделью (по замечаниям проверки) только если попросили и не больше трёх разделов. Перед стартом точка восстановления.
+    Остановка: нечего исправлять автоматически, итерация ничего не изменила или кончились итерации."""
+    body = body or {}
+    if kind != "project":
+        raise HTTPException(400, "Цикл улучшения пока только для текстовых работ")
+    with_model = bool(body.get("model"))
+    S.versions_add("project", did, {"label": "перед циклом улучшения «Качества»", "auto": True})
+
+    def run():
+        q = quality_run("project", did)
+        return [x for x in q["problems"]]
+    start = run()
+    log, cur, remarks_done = [], start, 0
+    for it in range(1, IMPROVE_MAX_ITER + 1):
+        todo = [x for x in cur if x.get("auto") and x["severity"] in ("critical", "high", "medium")]
+        kinds = []
+        for x in todo:
+            k = (x.get("fix") or {}).get("kind")
+            if k not in kinds:
+                kinds.append(k)
+        rem = []
+        if with_model and remarks_done < IMPROVE_MAX_REMARKS:
+            rem = [x for x in cur if (x.get("fix") or {}).get("kind") == "remark" and x["severity"] in ("critical", "high")]
+            rem = rem[:IMPROVE_MAX_REMARKS - remarks_done]
+        if not kinds and not rem:
+            log.append({"iter": it, "applied": [], "note": "автоматически исправлять больше нечего"})
+            break
+        applied = []
+        for k in kinds:
+            try:
+                r = quality_fix("project", did, {"fix": {"kind": k}})
+                applied.append({"kind": k, "changed": r.get("changed", 0), "what": qcheck.FIX_ACTION.get(k, k)})
+            except HTTPException as e:
+                applied.append({"kind": k, "error": e.detail})
+        for x in rem:
+            try:
+                quality_fix("project", did, {"fix": x["fix"]})
+                remarks_done += 1
+                applied.append({"kind": "remark", "section": x["where"], "what": x["title"][:120]})
+            except HTTPException as e:
+                applied.append({"kind": "remark", "section": x["where"], "error": e.detail})
+        after = run()
+        d = qcheck.diff(cur, after)
+        log.append({"iter": it, "applied": applied, "fixed": len(d["fixed"]), "left": len(d["left"]), "new": len(d["new"]),
+                    "new_titles": [x["title"][:100] for x in d["new"]][:5]})
+        changed = any(a.get("changed") or a.get("kind") == "remark" and not a.get("error") for a in applied)
+        cur = after
+        if not changed or not d["fixed"]:
+            break
+    total = qcheck.diff(start, cur)
+    res = {"before": len(start), "after": len(cur), "fixed": [x["title"][:120] for x in total["fixed"]][:30],
+           "left": len(total["left"]), "new": [x["title"][:120] for x in total["new"]][:10],
+           "need_user": sum(1 for x in cur if x.get("status") == "needs_user"),
+           "blocking": sum(1 for x in cur if x["severity"] == "critical"), "log": log, "ts": time.time()}
+    p = S.load_project(did)
+    p.setdefault("quality_run", {})["improve"] = res
+    S.save_project(p)
+    return res
+
+
+@router.post("/api/q/{kind}/{did}/report")
+def quality_report_file(kind: str, did: str):
+    """2.3.4: итоговый отчёт качества файлом Word в «Готовые работы/Отчёты о качестве»."""
+    import qreport
+    r = quality_run(kind, did)
+    obj = S.load_project(did) if kind == "project" else S.load_lab(did) if kind == "lab" else S.load_deck(did)
+    src = S.project_source_report(did) if kind == "project" else None
+    name = _title(kind, obj)
+    data = qreport.build(name, {"project": "Работа", "lab": "Лабораторная", "deck": "Презентация"}.get(kind, ""), r, src)
+    folder = S.EXPORTS_DIR / "Отчёты о качестве"
+    folder.mkdir(parents=True, exist_ok=True)
+    f = S.keep_old(folder / f"Отчёт о качестве {tu.slugify(name, 70)}.docx")
+    S.storage.atomic_write(f, data, keep_bak=False)
+    return {"path": str(f), "name": f.name}
+
+
+@router.get("/api/askills")
+def askills_diag():
+    """Диагностика Academic Skills: что загружено, ошибки формата, цепочки и журнал маршрутизации."""
+    return askills.diagnostics()
+
+
+@router.put("/api/askills/{name}")
+def askills_toggle(name: str, body: dict):
+    if name not in askills.load(force=True):
+        raise HTTPException(404, "Навык не найден")
+    return {"disabled": askills.set_enabled(name, bool(body.get("enabled")))}
+
+
+@router.post("/api/askills/import")
+async def askills_import(file: UploadFile = File(...)):
+    data = await S.read_limited(file, "json")
+    try:
+        return askills.import_skill(file.filename, data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.delete("/api/askills/{name}")
+def askills_delete(name: str):
+    try:
+        askills.delete_user(name)
+    except FileNotFoundError:
+        raise HTTPException(404, "Своего навыка с таким именем нет")
+    return {"ok": True}

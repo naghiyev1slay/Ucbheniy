@@ -132,7 +132,7 @@ def parse_slides(raw):
             is_item = bool(re.match(r"^([-*•]|\d+[.)])\s+", t)) or t.count("|") >= 2
             if in_notes and is_item:
                 in_notes = False  # пункт списка после заметок относится к слайду, а не к речи
-            if in_notes and not re.match(r"^(заголовок|подзаголовок|слева|справа|картинка):", low):
+            if in_notes and not re.match(r"^(заголовок|подзаголовок|слева|справа|картинка|вывод):", low):
                 notes.append(t)
                 continue
             if low.startswith("заголовок:"):
@@ -145,6 +145,8 @@ def parse_slides(raw):
                 s["right_title"], side = t.split(":", 1)[1].strip(), "right"
             elif low.startswith("картинка:"):
                 s["image"] = t.split(":", 1)[1].strip()
+            elif low.startswith("вывод:"):
+                s["takeaway"] = _strip_md(t.split(":", 1)[1].strip())
             elif re.match(r"^(заметки( докладчика)?|notes|речь)\s*:", low):
                 notes.append(t.split(":", 1)[1].strip())
                 in_notes = True
@@ -213,10 +215,28 @@ def height_fit(lines, width_emu, height_emu, size, low=10):
 
 
 def text(slide, x, y, w, h, value, size=20, color="000000", bold=False, font="Segoe UI",
-         align=PP_ALIGN.LEFT, anchor=MSO_ANCHOR.TOP, italic=False):
+         align=PP_ALIGN.LEFT, anchor=MSO_ANCHOR.TOP, italic=False, title=False, low=None, name=None):
     lines0 = value if isinstance(value, list) else [value]
-    size = height_fit(lines0, w, h, word_fit(lines0, w, size, bold), low=max(10, int(size * 0.6)))
-    tb = slide.shapes.add_textbox(x, y, w, h)
+    size = height_fit(lines0, w, h, word_fit(lines0, w, size, bold, low=low or 10), low=low or max(10, int(size * 0.6)))
+    ph = None
+    if title:  # заголовок кладётся в поле заголовка макета: он виден в структуре, читалке экрана и при смене макета
+        try:
+            ph = slide.shapes.title
+        except (AttributeError, KeyError):
+            ph = None
+    if ph is not None and not ph.has_text_frame or (ph is not None and ph.text_frame.text):
+        ph = None
+    if ph is not None:
+        tb = ph
+        tb.left, tb.top, tb.width, tb.height = int(x), int(y), int(w), int(h)
+        el = tb._element  # поле макета создаётся первым и оказалось бы под фоном и панелями темы: поднимаем наверх
+        tree = el.getparent()
+        tree.remove(el)
+        tree.append(el)
+    else:
+        tb = slide.shapes.add_textbox(x, y, w, h)
+    if name:
+        tb.name = name
     tf = tb.text_frame
     tf.word_wrap = True
     tf.vertical_anchor = anchor
@@ -234,6 +254,11 @@ def text(slide, x, y, w, h, value, size=20, color="000000", bold=False, font="Se
         r.font.name = font
         r.font.color.rgb = rgb(color)
     return tb
+
+
+def tbox(slide, x, y, w, h, value, size, color, font, align=PP_ALIGN.LEFT, anchor=MSO_ANCHOR.MIDDLE, low=30):
+    """Заголовок слайда: поле заголовка макета, жирный, от 36 pt (длинный не мельче 30)."""
+    return text(slide, x, y, w, h, value, size=size, color=color, bold=True, font=font, align=align, anchor=anchor, title=True, low=low)
 
 
 def _text_height(items, size, width_emu):
@@ -285,10 +310,10 @@ def bg(slide, color):
 # PPT-01: у тем разная композиция, а не только цвета. bar: полоса слева от заголовка; band: заголовок на цветной
 # ленте во всю ширину; side: заголовок в боковой панели, содержимое справа; underline: заголовок по центру
 # с чертой; card: содержимое на светлой карточке поверх тонированного фона
-LAYOUTS = {"academic": "bar", "modern": "card", "dark": "band", "minimal": "underline", "green": "side",
+LAYOUTS = {"academic": "plain", "modern": "card", "dark": "band", "minimal": "underline", "green": "side",
            "ocean": "band", "sunset": "card", "graphite": "side", "classic": "underline", "tech": "side",
            "pastel": "card", "print": "bar"}
-LAYOUT_NAMES = {"bar": "полоса у заголовка", "band": "лента сверху", "side": "боковая панель",
+LAYOUT_NAMES = {"plain": "строгая, без декора", "bar": "полоса у заголовка", "band": "лента сверху", "side": "боковая панель",
                 "underline": "заголовок по центру", "card": "карточка"}
 
 
@@ -296,60 +321,63 @@ def header(slide, s, th, n, total, footer, logo=None):
     """Рисует заголовок и подвал в композиции темы. Возвращает поле для содержимого (x, y, w, h)."""
     lay = th.get("layout", "bar")
     title = s["title"] or " "
-    size = 32 if len(title) < 45 else 26
+    size = 36  # заголовок от 36 pt и минимум в 1,5 раза крупнее текста (текст 18-24 pt)
     muted, num_col = th["muted"], th["muted"]
-    if lay == "band":
+    if lay == "plain":
+        # строгая тема по умолчанию: без декоративных линий и полос, только заголовок и поле
+        bg(slide, th["bg"])
+        tbox(slide, Inches(0.8), Inches(0.35), Inches(11.7), Inches(1.15), title, size, th["title"], th["font_title"])
+        body = (Inches(0.9), Inches(1.7), Inches(11.6), Inches(5.05))
+    elif lay == "band":
         bg(slide, th["bg"])
         box(slide, 0, 0, W, Inches(1.35), fill=th["dark_bg"])
         box(slide, 0, Inches(1.35), W, Inches(0.06), fill=th["accent"])
-        text(slide, Inches(0.8), Inches(0.2), Inches(11.0), Inches(0.95), title, size=size, color=th["dark_text"],
-             font=th["font_title"], anchor=MSO_ANCHOR.MIDDLE)
+        tbox(slide, Inches(0.8), Inches(0.2), Inches(11.0), Inches(0.95), title, size, th["dark_text"], th["font_title"], anchor=MSO_ANCHOR.MIDDLE)
         body = (Inches(0.9), Inches(1.75), Inches(11.6), Inches(5.0))
     elif lay == "side":
         bg(slide, th["bg"])
         box(slide, 0, 0, Inches(3.3), H, fill=th["dark_bg"])
         box(slide, Inches(3.3), 0, Inches(0.07), H, fill=th["accent"])
-        text(slide, Inches(0.4), Inches(0.6), Inches(2.6), Inches(4.6), title, size=26 if len(title) < 40 else 22,
-             color=th["dark_text"], font=th["font_title"], anchor=MSO_ANCHOR.TOP)
+        tbox(slide, Inches(0.4), Inches(0.6), Inches(2.6), Inches(4.6), title, 36, th["dark_text"], th["font_title"], anchor=MSO_ANCHOR.TOP, low=20)
         box(slide, Inches(0.45), Inches(5.6), Inches(0.9), Inches(0.06), fill=th["accent"])
         num_col = th["dark_text"]
         body = (Inches(3.8), Inches(0.75), Inches(8.95), Inches(6.0))
     elif lay == "underline":
         bg(slide, th["bg"])
-        text(slide, Inches(0.9), Inches(0.35), Inches(11.5), Inches(0.95), title, size=size, color=th["title"],
-             font=th["font_title"], align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+        tbox(slide, Inches(0.9), Inches(0.35), Inches(11.5), Inches(0.95), title, size, th["title"], th["font_title"], align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
         box(slide, int(W / 2 - Inches(0.8)), Inches(1.33), Inches(1.6), Inches(0.06), fill=th["accent"])
         body = (Inches(0.9), Inches(1.7), Inches(11.6), Inches(5.05))
     elif lay == "card":
         bg(slide, th["accent2"])
-        text(slide, Inches(0.8), Inches(0.3), Inches(11.4), Inches(0.95), title, size=size, color=th["title"],
-             font=th["font_title"], anchor=MSO_ANCHOR.MIDDLE)
+        tbox(slide, Inches(0.8), Inches(0.3), Inches(11.4), Inches(0.95), title, size, th["title"], th["font_title"], anchor=MSO_ANCHOR.MIDDLE)
         box(slide, Inches(0.55), Inches(1.35), Inches(12.25), Inches(5.5), fill=th["bg"],
             shape=MSO_SHAPE.ROUNDED_RECTANGLE, radius=0.03)
         body = (Inches(0.9), Inches(1.6), Inches(11.55), Inches(5.0))
     else:
         bg(slide, th["bg"])
         box(slide, Inches(0.6), Inches(0.55), Inches(0.12), Inches(0.75), fill=th["accent"])
-        text(slide, Inches(0.9), Inches(0.42), Inches(11.6), Inches(1.0), title, size=size, color=th["title"],
-             font=th["font_title"], anchor=MSO_ANCHOR.MIDDLE)
+        tbox(slide, Inches(0.9), Inches(0.42), Inches(11.6), Inches(1.0), title, size, th["title"], th["font_title"], anchor=MSO_ANCHOR.MIDDLE)
         body = (Inches(0.9), Inches(1.65), Inches(11.6), Inches(5.1))
     if logo:
         lx, ly = (Inches(0.45), Inches(6.0)) if lay == "side" else (Inches(12.0), Inches(0.45))
         _picture(slide, logo, lx, ly, Inches(0.9), Inches(0.75))
     if lay == "side":
-        text(slide, Inches(3.8), Inches(6.95), Inches(8), Inches(0.35), footer, size=11, color=muted, font=th["font"])
-        text(slide, Inches(0.45), Inches(6.95), Inches(1.5), Inches(0.35), f"{n} / {total}", size=11, color=num_col, font=th["font"])
+        text(slide, Inches(3.8), Inches(6.95), Inches(8), Inches(0.35), footer, size=11, color=muted, font=th["font"], name="uw-footer")
+        text(slide, Inches(0.45), Inches(6.95), Inches(1.5), Inches(0.35), f"{n} / {total}", size=11, color=num_col, font=th["font"], name="uw-footer")
     else:
-        text(slide, Inches(0.6), Inches(6.95), Inches(9), Inches(0.35), footer, size=11, color=muted, font=th["font"])
+        text(slide, Inches(0.6), Inches(6.95), Inches(9), Inches(0.35), footer, size=11, color=muted, font=th["font"], name="uw-footer")
         text(slide, Inches(11.9), Inches(6.95), Inches(0.85), Inches(0.35), f"{n} / {total}", size=11, color=num_col,
-             font=th["font"], align=PP_ALIGN.RIGHT)
+             font=th["font"], align=PP_ALIGN.RIGHT, name="uw-footer")
     return body
 
 
 def slide_title(prs, s, th, meta):
     sl = prs.slides.add_slide(prs.slide_layouts[6])
     lay = th.get("layout", "bar")
-    if lay in ("underline", "card"):
+    if lay == "plain":  # строгая тема по умолчанию: никаких линий, полос и кругов
+        th = dict(th, dark_bg=th["bg"], dark_text=th["title"])
+        bg(sl, th["bg"])
+    elif lay in ("underline", "card"):
         # светлый титул: фон темы, тёмный текст, акцент только линиями
         th = dict(th, dark_bg=th["bg"] if lay == "underline" else th["accent2"], dark_text=th["title"])
         bg(sl, th["dark_bg"])
@@ -374,7 +402,8 @@ def slide_title(prs, s, th, meta):
     size = 40 if len(title) < 60 else 32 if len(title) < 110 else 26
     text(sl, Inches(1.0), Inches(1.7), Inches(10.8), Inches(2.4), title, size=size,
          color=th["dark_text"], bold=True, font=th["font_title"], anchor=MSO_ANCHOR.BOTTOM)
-    box(sl, Inches(1.0), Inches(4.3), Inches(1.4), Inches(0.08), fill=th["accent"])
+    if lay != "plain":  # в строгой теме черта под заголовком не нужна
+        box(sl, Inches(1.0), Inches(4.3), Inches(1.4), Inches(0.08), fill=th["accent"])
     sub = s.get("subtitle") or " ".join(x for x in (meta.get("work_type"), f"по дисциплине «{meta['discipline']}»"
                                                     if meta.get("discipline") else "") if x)
     if sub:
@@ -421,8 +450,12 @@ def _transparency(shape, percent):
 
 def slide_end(prs, s, th):
     sl = prs.slides.add_slide(prs.slide_layouts[6])
-    bg(sl, th["dark_bg"])
-    box(sl, Inches(0), H - Inches(0.3), W, Inches(0.3), fill=th["accent"])
+    if th.get("layout") == "plain":  # строгая тема: светлый фон без полос
+        th = dict(th, dark_bg=th["bg"], dark_text=th["title"])
+        bg(sl, th["bg"])
+    else:
+        bg(sl, th["dark_bg"])
+        box(sl, Inches(0), H - Inches(0.3), W, Inches(0.3), fill=th["accent"])
     text(sl, Inches(1), Inches(2.4), Inches(11.3), Inches(1.4), s["title"] or "Спасибо за внимание", size=44, bold=True,
          color=th["dark_text"], font=th["font_title"], align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
     if s.get("subtitle"):
@@ -432,8 +465,13 @@ def slide_end(prs, s, th):
 
 
 def slide_body(prs, s, th, n, total, footer, logo=None):
-    sl = prs.slides.add_slide(prs.slide_layouts[6])
+    sl = prs.slides.add_slide(prs.slide_layouts[5])  # «Только заголовок»: заголовок живёт в поле макета
     X, Y, BW, BH = header(sl, s, th, n, total, footer, logo)
+    if s.get("takeaway") and s["type"] not in ("title", "end", "section", "sources"):
+        # строка-вывод из заметок внизу слайда: что слушатель должен запомнить
+        BH -= Inches(0.7)
+        text(sl, X, Y + BH + Inches(0.15), BW, Inches(0.55), s["takeaway"], size=18, color=th["accent"], bold=True,
+             font=th["font"], anchor=MSO_ANCHOR.MIDDLE, low=16, name="uw-takeaway")
     t = s["type"]
     if t == "two_columns":
         cw = int((BW - Inches(0.4)) / 2)
@@ -643,7 +681,7 @@ def match_images(slides, images):
     return slides
 
 
-def _picture(sl, path, x, y, w, h):
+def _picture(sl, path, x, y, w, h, alt=""):
     from PIL import Image
     try:
         with Image.open(path) as im:
@@ -652,7 +690,13 @@ def _picture(sl, path, x, y, w, h):
         return
     k = min(w / iw, h / ih)
     pw, ph = int(iw * k), int(ih * k)
-    sl.shapes.add_picture(str(path), x + (w - pw) // 2, y + (h - ph) // 2, pw, ph)
+    pic = sl.shapes.add_picture(str(path), x + (w - pw) // 2, y + (h - ph) // 2, pw, ph)
+    try:  # альтернативный текст из заголовка слайда, а не из имени файла
+        t = sl.shapes.title.text_frame.text if sl.shapes.title is not None else ""
+        pic._element.nvPicPr.cNvPr.set("descr", (alt or t or "Иллюстрация")[:250])
+    except Exception:  # noqa: BLE001
+        pass
+    return pic
 
 
 def build_pptx(slides, theme="academic", meta=None, custom=None):
@@ -662,6 +706,11 @@ def build_pptx(slides, theme="academic", meta=None, custom=None):
     prs = Presentation()
     prs.slide_width, prs.slide_height = W, H
     src = [dict(s) for s in slides if not (meta.get("no_title") and s.get("type") == "title")]
+    for s in src:  # слайд, отредактированный руками или из старой версии, может быть без части полей
+        s.setdefault("type", "bullets")
+        s["bullets"] = [str(b) for b in (s.get("bullets") or [])]
+        s.setdefault("notes", "")
+        s.setdefault("title", "")
     photos = meta.get("photos") or {}
     figs = meta.get("figs") or {}
     for s in src:
@@ -682,9 +731,13 @@ def build_pptx(slides, theme="academic", meta=None, custom=None):
             sl = slide_body(prs, s, th, n, total, footer, meta.get("logo") if (custom or {}).get("logo_all") else None)
         if s.get("notes"):
             sl.notes_slide.notes_text_frame.text = s["notes"]
+    import fileprops  # автор, название и дата из профиля вместо «Steve Canny» и 2013 года, формат 16:9
+    fileprops.apply_core(prs.core_properties, meta.get("topic") or "")
+    set_lang(prs, "ru-RU")
+    LAST_LAYOUT[:] = layout_check(prs)
     bio = io.BytesIO()
     prs.save(bio)
-    return bio.getvalue()
+    return fileprops.fix_app_xml(bio.getvalue())
 
 
 def unfilled_images(slides, meta=None):
@@ -743,3 +796,64 @@ def check_links(slides, sources, bad=()):
     cited = cited_numbers(slides)
     return {"missing": sorted(n for n in cited if sources is not None and n not in sources),
             "unconfirmed": sorted(n for n in cited if n in set(bad))}
+
+
+LAST_LAYOUT = []  # итог автопроверки последней собранной презентации
+
+
+def set_lang(prs, lang="ru-RU"):
+    """Язык текста на слайдах: проверка орфографии PowerPoint и озвучка читалкой работают по-русски."""
+    from pptx.oxml.ns import qn
+    for sl in prs.slides:
+        for sh in sl.shapes:
+            if not sh.has_text_frame:
+                continue
+            for p in sh.text_frame.paragraphs:
+                for r in p.runs:
+                    r.font._rPr.set("lang", lang)
+                end = p._p.find(qn("a:endParaRPr"))
+                if end is not None:
+                    end.set("lang", lang)
+
+
+def layout_check(prs, min_pt=14):
+    """Автопроверка после сборки по геометрии слайдов: текст мельче 14 pt (кроме колонтитула и номера),
+    фигуры за краем слайда, текст, который по оценке не влезает в свой блок, пустая половина содержательного слайда."""
+    out = []
+    sw, sh_ = prs.slide_width, prs.slide_height
+    for n, sl in enumerate(prs.slides, 1):
+        where = f"слайд {n}"
+        boxes = []
+        for shp in sl.shapes:
+            if shp.left is None or shp.width is None:
+                continue
+            if shp.left < -Inches(0.05) or shp.top < -Inches(0.05) or shp.left + shp.width > sw + Inches(0.05) or shp.top + shp.height > sh_ + Inches(0.05):
+                if shp.width < sw * 2:  # фоновые круги темы намеренно выходят за край
+                    if shp.shape_type != 1 or shp.has_text_frame and shp.text_frame.text.strip():
+                        out.append({"where": where, "title": "Элемент выходит за край слайда"})
+            if not shp.has_text_frame or not shp.text_frame.text.strip():
+                if shp.shape_type == 13:  # картинка
+                    boxes.append((shp.left, shp.top, shp.width, shp.height))
+                continue
+            if shp.name in ("uw-footer",):
+                continue
+            boxes.append((shp.left, shp.top, shp.width, shp.height))
+            sizes = [r.font.size.pt for p in shp.text_frame.paragraphs for r in p.runs if r.font.size and re.search(r"\w", r.text)]
+            if sizes and min(sizes) < min_pt:
+                out.append({"where": where, "title": f"Текст мельче {min_pt} pt ({min(sizes):g} pt)"})
+            lines = [p.text for p in shp.text_frame.paragraphs if p.text.strip()]
+            if sizes and _text_height(lines, max(sizes), shp.width) - len(lines) * max(sizes) * 0.55 > shp.height / 12700 * 1.15:
+                out.append({"where": where, "title": "Текст, похоже, не влезает в свой блок"})
+        body = [b for b in boxes if b[1] > Inches(1.4) and b[3] < sh_ * 0.95]
+        if body and n > 1:
+            left = sum(min(b[0] + b[2], sw // 2) - b[0] for b in body if b[0] < sw // 2)
+            right = sum(b[0] + b[2] - max(b[0], sw // 2) for b in body if b[0] + b[2] > sw // 2)
+            if (left <= 0 or right <= 0) and max(b[2] for b in body) < sw * 0.4:
+                out.append({"where": where, "title": "Половина слайда пустая"})
+    seen, uniq = set(), []
+    for x in out:
+        k = (x["where"], x["title"])
+        if k not in seen:
+            seen.add(k)
+            uniq.append(x)
+    return uniq

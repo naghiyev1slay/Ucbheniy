@@ -14,8 +14,18 @@ NUM_HEAD = re.compile(r"^(\d{1,2}(?:\.\d{1,2}){0,3})(\.?)\s+([А-ЯЁA-Z][^\n]{2
 MONO = ("courier", "consolas", "mono", "lucida console", "cascadia", "menlo")
 
 
+def _pstyle(p):
+    """Стиль абзаца с кэшем на документ: python-docx на каждый p.style перебирает все стили, на большой работе это секунды."""
+    cache = p.part.__dict__.setdefault("_uw_style_cache", {})
+    sid = p._p.style
+    if sid not in cache:
+        cache[sid] = p.style
+    return cache[sid]
+
+
 def _style_name(p):
-    return (p.style.name or "").lower() if p.style is not None else ""
+    st = _pstyle(p)
+    return (st.name or "").lower() if st is not None else ""
 
 
 def _is_toc_line(p):
@@ -35,8 +45,8 @@ def _is_mono(p):
     if re.search(r"код|code|листинг|source", name):
         return True
     fonts = [(r.font.name or "").lower() for r in p.runs if r.text.strip()]
-    if not fonts and p.style is not None and p.style.font is not None:
-        fonts = [(p.style.font.name or "").lower()]
+    if not fonts and _pstyle(p) is not None and _pstyle(p).font is not None:
+        fonts = [(_pstyle(p).font.name or "").lower()]
     return bool(fonts) and all(any(m in f for m in MONO) for f in fonts if f) and any(fonts)
 
 
@@ -52,7 +62,7 @@ def _is_heading(p):
         return 1
     mm = NUM_HEAD.match(t)
     if mm and not t.endswith((".", ";", ",", ":")) and len(t) < 150 and int(mm.group(1).split(".")[0]) <= 30:
-        bold = all((r.bold or (p.style and p.style.font and p.style.font.bold)) for r in p.runs if r.text.strip())
+        bold = all((r.bold or (_pstyle(p) and _pstyle(p).font and _pstyle(p).font.bold)) for r in p.runs if r.text.strip())
         dotted = "." in mm.group(1) or mm.group(2) == "."
         # «2024 год стал переломным» не заголовок: номер больше 30 или нет ни жирного, ни точки в номере
         if bold or (dotted and len(t.split()) <= 12):
@@ -167,7 +177,7 @@ def _eff(p, attr):
         v = getattr(r.font, attr)
         if v is not None and r.text.strip():
             return v
-    st = p.style
+    st = _pstyle(p)
     while st is not None:
         v = getattr(st.font, attr, None)
         if v is not None:
@@ -178,7 +188,7 @@ def _eff(p, attr):
 
 def _pf(p, attr):
     v = getattr(p.paragraph_format, attr)
-    st = p.style
+    st = _pstyle(p)
     while v is None and st is not None:
         v = getattr(st.paragraph_format, attr, None)
         st = st.base_style
@@ -189,7 +199,7 @@ def _is_body(p):
     t = p.text.strip()
     if not t or len(t) < 40:
         return False
-    name = (p.style.name or "").lower() if p.style is not None else ""
+    name = (_pstyle(p).name or "").lower() if _pstyle(p) is not None else ""
     if re.search(r"heading|заголов|title|caption|toc|оглав|list|спис|код|code", name):
         return False
     if re.match(r"^(Рисунок|Рис\.|Таблица|Листинг)\s*\d", t):
@@ -479,12 +489,28 @@ def fill_title(doc, values):
         rules.append((r"\b20\d\d\b(?=\s*(г\.?)?\s*$)", str(values["year"])))
     if values.get("discipline"):
         rules.append((r"(дисциплин\w*\s*:?\s*)[«\"][^»\"]{2,200}[»\"]", r"\g<1>«" + values["discipline"] + "»"))
-    changed = 0
+    if values.get("group"):
+        rules.append((r"(групп\w*\s*№?\s*)[0-9A-Za-zА-Яа-яЁё][\wА-Яа-яЁё/-]{1,20}", r"\g<1>" + values["group"]))
+    if values.get("work_type"):
+        rules.append((r"^\s*(КУРСОВ\w+ (?:ПРОЕКТ|РАБОТА)|РЕФЕРАТ|ОТЧЁТ|ОТЧЕТ|ВЫПУСКНАЯ КВАЛИФИКАЦИОННАЯ РАБОТА)\s*$", values["work_type"].upper()))
+    if values.get("city"):
+        rules.append((r"^(\s*)[А-ЯЁ][а-яё]+(?:-[А-Яа-яЁё]+)*(,?\s*20\d\d)", r"\g<1>" + values["city"] + r"\g<2>"))
+    name_rx = r"[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?\s+[А-ЯЁ]\.\s?[А-ЯЁ]\."
+    changed, role = 0, ""
     for p in doc.paragraphs:
         t = p.text
         new = t
         for rx, rep in rules:
             new = re.sub(rx, rep, new, flags=re.I | re.M)
+        # ФИО меняются по роли строки: после «Выполнил» студент, после «Руководитель» или «Проверил» руководитель
+        if re.search(r"выполнил|студент|обучающ", t, re.I):
+            role = "student"
+        elif re.search(r"руководител|проверил|преподавател|принял", t, re.I):
+            role = "supervisor"
+        who = values.get(role) if role else ""
+        if who and re.search(name_rx, new):
+            new = re.sub(name_rx, who.replace("\\", ""), new, count=1)
+            role = ""
         if new != t and p.runs:
             p.runs[0].text = new
             for r in p.runs[1:]:

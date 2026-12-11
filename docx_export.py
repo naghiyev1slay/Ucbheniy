@@ -91,7 +91,7 @@ def _setup(doc, fmt=None):
 
     code = doc.styles.add_style("Код", WD_STYLE_TYPE.PARAGRAPH)
     code.base_style = normal
-    _font(code, "Courier New", 10)
+    _font(code, "Courier New", 12)  # шрифт кода 12 pt, как просят методички
     cf = code.paragraph_format
     cf.first_line_indent = Cm(0)
     cf.line_spacing = 1.0
@@ -199,17 +199,24 @@ def _title_page(doc, t, heading, lines):
     free = max(2, int(BUDGET - count(top) - count(mid) - count(bottom)))
     gap1 = max(1, int(free * 0.45))
     gap2 = max(1, int(free - gap1))
+    # отступы между блоками интервалом перед абзацем, а не пустыми строками
+    LINE = Pt(16.5)  # пустая строка 14 pt при одинарном интервале
+    if not mid:
+        gap2 += gap1
     for x in top:
         _line(doc, x[0], align=x[2], bold=x[1], size=x[4], indent=x[3])
-    for _ in range(gap1):
-        _line(doc)
+    first = True
     for x in mid:
-        _line(doc, x[0], align=x[2], bold=x[1], size=x[4], indent=x[3])
-    for _ in range(gap2):
-        _line(doc)
-    last = None
+        pp = _line(doc, x[0], align=x[2], bold=x[1], size=x[4], indent=x[3])
+        if first:
+            pp.paragraph_format.space_before = LINE * gap1
+            first = False
+    last, first = None, True
     for x in bottom:
         last = _line(doc, x[0], align=x[2], bold=x[1], size=x[4], indent=x[3])
+        if first:
+            last.paragraph_format.space_before = LINE * gap2
+            first = False
     (last or _line(doc)).add_run().add_break(WD_BREAK.PAGE)
     import textutils as _tu
     city_year = _tu.city_year(t.get("city"), (t.get("year") or "").strip() or _t.strftime("%Y"), bool(t.get("city_comma")))
@@ -544,7 +551,9 @@ def add_text(doc, text):
             f = _figure_for(doc, t, take=True)
             if f:  # заглушка заменяется нарисованной схемой
                 doc._figs["n"] += 1
-                _picture(doc, doc._figs["dir"] / f["file"], fig_caption(doc._figs["n"], f.get("caption") or ""))
+                # подпись из схемы, а если её нет, из самой заглушки: «Рисунок N» без названия ГОСТ не допускает
+                cap = f.get("caption") or re.sub(r"^\[?(Рисунок|Рис\.|Схема|Диаграмма|Скриншот)\s*\d*\s*[.:–—-]?\s*", "", t.strip("[]"), flags=re.I)
+                _picture(doc, doc._figs["dir"] / f["file"], fig_caption(doc._figs["n"], cap))
                 continue
             figs = getattr(doc, "_figs", None)
             if figs is not None and re.match(r"^\[(Рисунок|Рис\.|Скриншот)", t, re.I):
@@ -620,18 +629,98 @@ def _appendix_heading(doc, it):
     return p
 
 
+def _update_fields_on_open(doc):
+    """updateFields в settings.xml: Word сам обновит содержание и номера страниц при открытии."""
+    try:
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        st = doc.settings.element
+        if st.find(qn("w:updateFields")) is None:
+            el = OxmlElement("w:updateFields")
+            el.set(qn("w:val"), "true")
+            st.append(el)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+URL_IN_TEXT = re.compile(r"https?://[^\s<>\"«»)\]]+[^\s<>\"«»)\].,;:]")
+
+
+def _linkify(doc):
+    """2.3.4: адреса в тексте (обычно в списке литературы) становятся настоящими гиперссылками. Вид не меняется:
+    тот же шрифт и цвет, без синего подчёркивания, как требует ГОСТ. Ссылка просто открывается по Ctrl+щелчку."""
+    import copy
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    for par in doc.paragraphs:
+        for run in list(par.runs):
+            text = run.text
+            if "http" not in text or run._r.getparent() is not par._p:
+                continue
+            if any(run._r.find(qn(t)) is not None for t in ("w:tab", "w:br", "w:drawing", "w:fldChar", "w:instrText")):
+                continue  # в прогоне есть не только текст: не трогаем
+            parts = []
+            pos = 0
+            for m in URL_IN_TEXT.finditer(text):
+                parts += [("t", text[pos:m.start()]), ("u", m.group(0))]
+                pos = m.end()
+            if not any(k == "u" for k, _ in parts):
+                continue
+            parts.append(("t", text[pos:]))
+            rpr = run._r.rPr
+            anchor = run._r
+            for kind, chunk in parts:
+                if not chunk:
+                    continue
+                r = OxmlElement("w:r")
+                if rpr is not None:
+                    r.append(copy.deepcopy(rpr))
+                t = OxmlElement("w:t")
+                t.set(qn("xml:space"), "preserve")
+                t.text = chunk
+                r.append(t)
+                if kind == "u":
+                    h = OxmlElement("w:hyperlink")
+                    h.set(qn("r:id"), par.part.relate_to(chunk, RT.HYPERLINK, is_external=True))
+                    h.append(r)
+                    anchor.addnext(h)
+                    anchor = h
+                else:
+                    anchor.addnext(r)
+                    anchor = r
+            run._r.getparent().remove(run._r)
+
+
 def _save(doc):
+    import fileprops  # автор, название и дата из профиля вместо «python-docx» и 2013 года
+    fileprops.apply_core(doc.core_properties, getattr(doc, "_uw_title", ""))
+    _update_fields_on_open(doc)
+    try:
+        _linkify(doc)
+    except Exception:  # noqa: BLE001  гиперссылки это удобство: без них документ всё равно собирается
+        pass
     bio = io.BytesIO()
     doc.save(bio)
     return bio.getvalue()
 
 
-def build_docx(p, items, fix=True, title=True, toc=True, fmt=None, fig_dir=None, frame=None):
-    doc = Document()
+def build_docx(p, items, fix=True, title=True, toc=True, fmt=None, fig_dir=None, frame=None, title_tpl=None):
+    """title_tpl: титульник из образца в «Моих данных» (docx одной страницей): вёрстка как есть, поля из профиля."""
+    tpl_ok = bool(title and title_tpl)
+    doc = Document(io.BytesIO(title_tpl)) if tpl_ok else Document()
+    doc._uw_title = p.get("topic") or ""
     _setup(doc, fmt)
     doc._figs = {"map": p.get("figures") or {}, "dir": fig_dir, "n": 0}
     doc._refmap = number_map([p["sections"].get(it["heading"], "") for it in items])
-    if title:
+    if tpl_ok:
+        import docx_tools
+        import time as _t
+        t = p.get("title") or {}
+        docx_tools.fill_title(doc, {"title": p.get("topic"), "discipline": p.get("discipline"), "work_type": p.get("work_type"),
+                                    "student": t.get("student"), "group": t.get("group"), "supervisor": t.get("supervisor"),
+                                    "city": t.get("city"), "year": t.get("year") or _t.strftime("%Y")})
+        last = doc.paragraphs[-1] if doc.paragraphs else doc.add_paragraph()
+        last.add_run().add_break(WD_BREAK.PAGE)
+    elif title:
         lines = []
         if p.get("discipline"):
             lines.append((f"по дисциплине «{p['discipline']}»", False))
@@ -808,6 +897,7 @@ def build_lab_docx(lab, fmt=None, title=True, listing=True, fix=True, shots_dir=
         fmt = {**(fmt or DEFAULT_FMT), **{k: v for k, v in smp["format"].items() if k in DEFAULT_FMT}}
     tpl_ok = bool(title and title_tpl and smp.get("use_title", True))
     doc = Document(io.BytesIO(title_tpl)) if tpl_ok else Document()
+    doc._uw_title = lab.get("topic") or lab.get("title") or ""
     _setup(doc, fmt)
     doc._figs = {"map": lab.get("figures") or {}, "dir": fig_dir, "n": 0}
     doc._refmap = number_map([lab.get("report") or ""])
@@ -936,6 +1026,7 @@ def _parse_kv(text, keys):
 
 def build_article_docx(p, items, fmt=None, fix=True, fig_dir=None):
     doc = Document()
+    doc._uw_title = p.get("topic") or ""
     _setup(doc, fmt)
     doc._figs = {"map": p.get("figures") or {}, "dir": fig_dir, "n": 0}
     doc._refmap = number_map([p["sections"].get(it["heading"], "") for it in items])
@@ -958,7 +1049,10 @@ def build_article_docx(p, items, fmt=None, fix=True, fig_dir=None):
     if udk:
         _para(doc, f"УДК {udk}", align=LEFT, indent=False, space_after=6)
     _para(doc, title.upper(), align=CENTER, bold=True, indent=False, space_after=6)
-    for line in (a.get("authors") or "").splitlines():
+    import fileprops
+    prof_ru, prof_en = fileprops.article_authors()
+    # шапка из профиля «Мои данные»: ФИО, аффилиация, email; заглушку «[ФИО авторов не указаны]» не ставим
+    for line in ((a.get("authors") or "").splitlines() or prof_ru):
         if line.strip():
             _para(doc, line.strip(), align=CENTER, italic=True, indent=False)
     _para(doc, "", indent=False)
@@ -989,8 +1083,10 @@ def build_article_docx(p, items, fmt=None, fix=True, fig_dir=None):
         _para(doc, "", indent=False)
         if en.get("title"):
             _para(doc, en["title"].upper(), align=CENTER, bold=True, indent=False, space_after=6)
-        if en.get("authors"):
-            _para(doc, en["authors"], align=CENTER, italic=True, indent=False, space_after=6)
+        en_auth = en.get("authors") if en.get("authors") and "[" not in en.get("authors") else "\n".join(prof_en)
+        for line in (en_auth or "").splitlines():
+            if line.strip():
+                _para(doc, line.strip(), align=CENTER, italic=True, indent=False, space_after=6)
         if en.get("abstract"):
             _para(doc, en["abstract"], label="Abstract. ")
         if en.get("keywords"):

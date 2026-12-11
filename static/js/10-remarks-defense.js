@@ -216,7 +216,7 @@ function renderFormat() {
   const run = async fix => {
     if (!file) return;
     const res = $('#fc-res');
-    res.innerHTML = `<div class="card"><span class="spin" style="border-color:#ccd;border-top-color:var(--accent)"></span> Проверяю...</div>`;
+    res.innerHTML = `<div class="card"><span class="spin dark"></span> Проверяю...</div>`;
     const fd = new FormData(); fd.append('file', file); fd.append('fix', fix ? '1' : '0');
     try {
       const r = await fetch('/api/check_docx', { method: 'POST', body: fd }).then(handle);

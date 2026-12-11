@@ -20,3 +20,24 @@ const isBusy = () => !!(S.busy || S.qRun || S.batch);
 const pingNow = () => api.get('/api/ping?busy=' + (isBusy() ? 1 : 0)).catch(() => {});
 pingNow();
 setInterval(pingNow, 8000);
+
+// 2.3.4: всё, что нажимается мышью, доступно и с клавиатуры: Tab до элемента, Enter или пробел нажимают его.
+// Карточки работ, зоны загрузки, список разделов и кликабельные значки сделаны не кнопками, поэтому получают роль и фокус здесь.
+(() => {
+  const SEL = '.card.work, .drop, .ti, .badge[data-go], .badge[onclick], [data-click]';
+  const mark = root => (root.querySelectorAll ? root.querySelectorAll(SEL) : []).forEach(el => {
+    if (el.hasAttribute('tabindex')) return;
+    el.setAttribute('tabindex', '0');
+    if (!el.getAttribute('role')) el.setAttribute('role', 'button');
+  });
+  new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => { if (n.nodeType === 1) { if (n.matches && n.matches(SEL)) mark(n.parentNode || n); mark(n); } })))
+    .observe(document.body, { childList: true, subtree: true });
+  mark(document);
+  document.addEventListener('keydown', e => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches(SEL)) {
+      e.preventDefault();
+      const inp = e.target.querySelector('input[type=file]');
+      (inp && e.target.classList.contains('drop') ? inp : e.target).click();
+    }
+  });
+})();

@@ -37,11 +37,11 @@ def ocr_pdf(data, name):
 async def read_upload(file: UploadFile, ocr: int = 0):
     check_upload(file, "doc")  # размер до чтения, PDF и DOCX дальше читаются с диска потоком
     try:
-        return tu.read_stream(file.filename, file.file, strict=True)
+        return await run_in_threadpool(tu.read_stream, file.filename, file.file, True)  # большой PDF разбирается не в главном потоке
     except tu.ScannedPDF:
         if ocr:
             await file.seek(0)
-            return ocr_pdf(await file.read(), file.filename)
+            return await run_in_threadpool(ocr_pdf, await file.read(), file.filename)
         raise HTTPException(409, "SCAN: В PDF нет текста, похоже это скан. Его может прочитать Claude: это стоит дороже обычного запроса.")
     except tu.FileReadError as e:
         raise HTTPException(400, str(e))
@@ -122,8 +122,9 @@ async def plagiat_report(pid: str, file: UploadFile = File(...)):
     items = tu.parse_plan(p["plan"])
     secs = {i["heading"]: p["sections"].get(i["heading"], "") for i in tu.writable(items) if i["kind"] not in ("sources", "defs")}
     marks, lost = plagiat.match(frags, secs)
+    classes = plagiat.classify_marks(marks, secs)
     p["plagiat"] = {"file": file.filename, "originality": plagiat.originality(full), "fragments": len(frags), "lost": lost,
-                    "marks": marks, "ts": time.time()}
+                    "marks": marks, "classes": classes, "counts": plagiat.counts(classes), "ts": time.time()}
     save_project(p)
     return p["plagiat"] | {"paragraphs": sum(len(v) for v in marks.values())}
 
@@ -177,9 +178,12 @@ def textru_result(pid: str):
     unique = round(sum(r["unique"] * r["words"] for r in res) / total, 2)
     frags = [f for r in res for f in r["fragments"]]
     urls = sorted({u["url"]: u for r in res for u in r["urls"]}.values(), key=lambda u: -u["plagiat"])[:10]
-    marks, lost = plagiat.match(frags, _plag_texts(p))
+    secs = _plag_texts(p)
+    marks, lost = plagiat.match(frags, secs)
+    classes = plagiat.classify_marks(marks, secs)
     p = load_project(pid)
-    p["plagiat"] = {"file": "text.ru", "originality": unique, "fragments": len(frags), "lost": lost, "marks": marks, "ts": time.time(), "urls": urls}
+    p["plagiat"] = {"file": "text.ru", "originality": unique, "fragments": len(frags), "lost": lost, "marks": marks, "ts": time.time(), "urls": urls,
+                    "classes": classes, "counts": plagiat.counts(classes)}
     p["textru"] = {}
     save_project(p)
     return p["plagiat"] | {"paragraphs": sum(len(v) for v in marks.values())}
@@ -190,10 +194,15 @@ def stream_plagiat_section(body: dict):
     """Переписывает только отмеченные отчётом абзацы раздела, остальное возвращает как было."""
     p = load_project(body["project_id"])
     h = body["heading"]
-    idx = ((p.get("plagiat") or {}).get("marks") or {}).get(h) or []
+    R = p.get("plagiat") or {}
+    idx = (R.get("marks") or {}).get(h) or []
     text = p["sections"].get(h, "")
+    # 2.3.2: цитаты, термины, библиографию и шаблонные элементы не трогаем; «нужна оценка человека» только по явной просьбе
+    allow = plagiat.REWRITE | ({"manual"} if body.get("include_manual") else set())
+    cls = (R.get("classes") or {}).get(h) or plagiat.classify_marks({h: idx}, {h: text})[h]
+    idx = [i for i in idx if cls.get(str(i), "borrow") in allow]
     if not idx or not text.strip():
-        return JSONResponse({"error": "В разделе нет отмеченных абзацев"}, status_code=400)
+        return JSONResponse({"error": "В разделе нет абзацев, которые нужно перерабатывать"}, status_code=400)
     prompt = prompts.fill(prompts.get("plagiat_rewrite"), heading=h, text=plagiat.mark_section(text, set(idx)))
 
     def gen():
@@ -201,6 +210,12 @@ def stream_plagiat_section(body: dict):
         out = llm.complete(prompts.build_system(eco_p(p), include_plan=False), prompt, max(4000, int(len(text) / 2.2)))
         yield re.sub(r"⟦/?ПЕРЕПИСАТЬ⟧", "", out).strip()
     return stream_response(gen)
+
+
+@app.post("/api/plagiat/paraphrase_check")
+def plagiat_paraphrase_check(body: dict):
+    """Проверка пересказа после переработки: ссылки, числа, термины, объём, слишком близкий пересказ."""
+    return {"issues": plagiat.paraphrase_check(str(body.get("before") or ""), str(body.get("after") or ""))}
 
 
 @app.post("/api/format_from_sample")

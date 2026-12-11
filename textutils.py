@@ -271,30 +271,40 @@ def _doc_via_office(data, suffix):
     return ""
 
 
+def _docx_text(f):
+    """Абзацы и таблицы (строка таблицы через « | ») из Word-файла: файла на диске или байтов в памяти."""
+    from docx import Document
+    try:
+        d = Document(f)
+    except Exception:  # noqa: BLE001
+        raise FileReadError("Файл .docx повреждён или это не Word-документ")
+    parts = [p.text for p in d.paragraphs]
+    for t in d.tables:
+        for row in t.rows:
+            parts.append(" | ".join(c.text.strip() for c in row.cells))
+    return "\n".join(parts)
+
+
+def _pdf_text(f, strict=False):
+    from pypdf import PdfReader
+    try:
+        r = PdfReader(f)
+        text = "\n".join((pg.extract_text() or "") for pg in r.pages)
+    except Exception:  # noqa: BLE001
+        raise FileReadError("PDF не открылся: файл повреждён или защищён паролем")
+    if strict and len(re.sub(r"\s", "", text)) < 200 * max(1, min(len(r.pages), 3)) / 3:
+        raise ScannedPDF("В PDF нет текста, похоже это скан.")
+    return text
+
+
 def read_stream(filename, f, strict=False):
     """Как read_bytes, но PDF и DOCX читаются прямо из файла на диске, без копии всего файла в памяти."""
     name = (filename or "").lower()
     f.seek(0)
     if name.endswith(".docx"):
-        from docx import Document
-        try:
-            d = Document(f)
-        except Exception:  # noqa: BLE001
-            raise FileReadError("Файл .docx повреждён или это не Word-документ")
-        parts = [p.text for p in d.paragraphs]
-        for t in d.tables:
-            for row in t.rows:
-                parts.append(" | ".join(c.text.strip() for c in row.cells))
-        text = "\n".join(parts)
+        text = _docx_text(f)
     elif name.endswith(".pdf"):
-        from pypdf import PdfReader
-        try:
-            r = PdfReader(f)
-            text = "\n".join((pg.extract_text() or "") for pg in r.pages)
-        except Exception:  # noqa: BLE001
-            raise FileReadError("PDF не открылся: файл повреждён или защищён паролем")
-        if strict and len(re.sub(r"\s", "", text)) < 200 * max(1, min(len(r.pages), 3)) / 3:
-            raise ScannedPDF("В PDF нет текста, похоже это скан.")
+        text = _pdf_text(f, strict)
     else:
         return read_bytes(filename, f.read(), strict=strict)
     text = text.replace("\x00", "")
@@ -324,25 +334,9 @@ def read_bytes(filename, data, strict=False):
             text = re.sub(r"<br\s*/?>|</p>|</div>|</h\d>|</li>", "\n", text, flags=re.I)
             text = re.sub(r"<[^>]+>", "", text)
     elif name.endswith(".docx"):
-        from docx import Document
-        try:
-            d = Document(io.BytesIO(data))
-        except Exception:  # noqa: BLE001
-            raise FileReadError("Файл .docx повреждён или это не Word-документ")
-        parts = [p.text for p in d.paragraphs]
-        for t in d.tables:
-            for row in t.rows:
-                parts.append(" | ".join(c.text.strip() for c in row.cells))
-        text = "\n".join(parts)
+        text = _docx_text(io.BytesIO(data))
     elif name.endswith(".pdf"):
-        from pypdf import PdfReader
-        try:
-            r = PdfReader(io.BytesIO(data))
-            text = "\n".join((pg.extract_text() or "") for pg in r.pages)
-        except Exception:  # noqa: BLE001
-            raise FileReadError("PDF не открылся: файл повреждён или защищён паролем")
-        if strict and len(re.sub(r"\s", "", text)) < 200 * max(1, min(len(r.pages), 3)) / 3:
-            raise ScannedPDF("В PDF нет текста, похоже это скан.")
+        text = _pdf_text(io.BytesIO(data), strict)
     elif name.endswith(".odt"):
         import zipfile
         try:
@@ -558,7 +552,7 @@ def stamp_score(text):
 
 
 def short_hash(s):
-    return hashlib.md5(s.encode("utf-8")).hexdigest()[:8]
+    return hashlib.md5(s.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
 
 
 WIN_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
@@ -884,3 +878,18 @@ def city_year(city, year, comma=False):
     """Строка внизу титульника. По ГОСТ 7.32 «Уфа 2026»; с comma=True «Уфа, 2026», если так требует вуз."""
     c, y = fix_city(city), str(year or "").strip()
     return (f"{c}, {y}" if comma else f"{c} {y}") if c and y else (c or y)
+
+
+END_OK_RE = re.compile(r"[.!?…»)\]\"':;]\s*$")
+
+
+def ends_complete(text):
+    """Текст кончается законченной мыслью: знак конца предложения, строка списка или таблицы, заголовок,
+    закрытый блок кода, место под рисунок. Иначе считаем, что он оборван."""
+    t = (text or "").rstrip()
+    if not t:
+        return True
+    last = t.splitlines()[-1].strip()
+    if t.endswith("```") or last.startswith(("|", "#", "-", "*", "•", "[")) or re.match(r"^\d+[.)]\s", last):
+        return bool(END_OK_RE.search(last)) or last.startswith(("|", "#", "[")) or len(last) < 120
+    return bool(END_OK_RE.search(t))
